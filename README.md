@@ -15,7 +15,12 @@ over time and cumulative player-hours.
 **Console** - persistent RCON connection, command history (up arrow), `/` to focus the input,
 output with secrets masked, and an audit trail of who ran what.
 
-**Players** - live list with ping, SteamID and one-click kick.
+**Players** - live list with ping, SteamID, copy-STEAMID, kick and ban (60 min to
+permanent) straight from the row.
+
+**Settings** - grouped live ConVar editor (warmup, round, buy and freeze timers, match
+length, overtime, team balance, bots) read from the running server and applied with an
+allowlist so nothing dangerous can be written.
 
 **Maps** - pick any installed map and switch, plus three documented ways to add more
 (installed, Steam Workshop ID, direct `.vpk`/`.bsp` upload).

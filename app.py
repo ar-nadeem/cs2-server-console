@@ -100,6 +100,58 @@ SECRET = os.environ.get("SESSION_SECRET", "") or secrets.token_hex(32)
 CF_EMAIL_HEADER = "Cf-Access-Authenticated-User-Email"
 TRUST_CF = os.environ.get("TRUST_CF_ACCESS", "0") == "1"
 SESSION_TTL = 12 * 3600
+APP_VERSION = os.environ.get("APP_VERSION", "") or "dev"
+APP_BUILD = os.environ.get("APP_BUILD", "")
+STARTED = time.time()
+
+# Curated, owner-editable ConVars. This is the ONLY set /api/cvars will read or write.
+# type: int | float | bool | enum | action (action = a bare command, never read back).
+CVAR_TTL = 10
+CVAR_GROUPS = (
+    ("Warmup", (
+        ("mp_warmuptime", "int", 0, 3600, "Warmup length", "Seconds of warmup before the match starts."),
+        ("mp_warmup_pausetimer", "bool", None, None, "Pause warmup timer", "Keep warmup running until someone ends it."),
+        ("mp_warmup_start", "action", None, None, "Start warmup", "Runs mp_warmup_start now (puts the server back into warmup)."),
+    )),
+    ("Round", (
+        ("mp_roundtime", "float", 0.1, 60, "Round time (min)", "Round length in minutes for modes without objectives."),
+        ("mp_roundtime_defuse", "float", 0, 60, "Round time, defuse (min)", "Round length on bomb maps; 0 falls back to mp_roundtime."),
+        ("mp_roundtime_hostage", "float", 0, 60, "Round time, hostage (min)", "Round length on hostage maps; 0 falls back to mp_roundtime."),
+        ("mp_freezetime", "int", 0, 60, "Freeze time (s)", "Seconds players are frozen at round start."),
+        ("mp_buytime", "int", 0, 3600, "Buy time (s)", "Seconds after round start that buying is allowed."),
+        ("mp_buy_anywhere", "bool", None, None, "Buy anywhere", "Allow buying outside buy zones."),
+        ("mp_buy_during_immunity", "bool", None, None, "Buy during immunity", "Allow buying while spawn-protected (deathmatch-style modes)."),
+        ("mp_round_restart_delay", "float", 0, 30, "Round restart delay (s)", "Pause between round end and the next round."),
+    )),
+    ("Match", (
+        ("mp_maxrounds", "int", 0, 100, "Max rounds", "Match ends after this many rounds; 0 = no limit."),
+        ("mp_timelimit", "float", 0, 600, "Time limit (min)", "Map time limit in minutes; 0 = no limit."),
+        ("mp_halftime", "bool", None, None, "Halftime", "Swap sides at halftime."),
+        ("mp_match_can_clinch", "bool", None, None, "Match can clinch", "End the match early once a team cannot be caught."),
+        ("mp_overtime_enable", "bool", None, None, "Overtime", "Play overtime when the match is tied."),
+        ("mp_overtime_maxrounds", "int", 1, 30, "Overtime rounds", "Rounds per overtime period."),
+        ("mp_overtime_startmoney", "int", 0, 65535, "Overtime start money", "Money each player gets at overtime start."),
+    )),
+    ("Teams", (
+        ("mp_autoteambalance", "bool", None, None, "Auto team balance", "Move players to keep teams even between rounds."),
+        ("mp_limitteams", "int", 0, 30, "Team size difference", "Max player difference between teams; 0 = unlimited."),
+        ("mp_teammates_are_enemies", "bool", None, None, "Teammates are enemies", "Free-for-all: everyone can damage everyone."),
+        ("mp_friendlyfire", "bool", None, None, "Friendly fire", "Teammates take damage from each other."),
+    )),
+    ("Bots", (
+        ("bot_quota", "int", 0, 64, "Bot quota", "Number of bots the server keeps (see quota mode)."),
+        ("bot_difficulty", "enum", None, None, "Bot difficulty", "0 easy, 1 normal, 2 hard, 3 expert.",
+         ("0", "1", "2", "3")),
+        ("bot_quota_mode", "enum", None, None, "Bot quota mode",
+         "normal = exactly N bots, fill = fill to N players, competitive/match = scale with humans.",
+         ("normal", "fill", "competitive", "match")),
+    )),
+)
+CVARS = {}
+for _g, _items in CVAR_GROUPS:
+    for _it in _items:
+        CVARS[_it[0]] = {"cvar": _it[0], "type": _it[1], "min": _it[2], "max": _it[3], "label": _it[4],
+                         "help": _it[5], "choices": list(_it[6]) if len(_it) > 6 else None, "group": _g}
 
 _audit_lock = threading.Lock()
 _mode_lock = threading.Lock()
@@ -692,7 +744,10 @@ def ban_target(value):
 
 
 def ban_change(req, action, target, minutes=0):
-    """Add or remove a ban via RCON, then persist it with writeid/writeip."""
+    """Add or remove a ban via RCON, then persist it with writeid/writeip. Only the owner unbans."""
+    if action == "remove" and req.role != "admin":
+        audit(req.email, "unban %s" % str(target or "")[:40], False, "owner only")
+        raise ApiError(403, "only the owner can remove bans")
     kind, value = ban_target(target)
     verb = {("add", "steamid"): "banid %d %s" % (minutes, value), ("add", "ip"): "addip %d %s" % (minutes, value),
             ("remove", "steamid"): "removeid " + value, ("remove", "ip"): "removeip " + value}[(action, kind)]
@@ -964,6 +1019,127 @@ def save_text(full, content):
     return bak
 
 
+# ------------------------------------------------------------------ cvars
+def parse_cvar(name, text):
+    """Pull the value of `name` out of RCON output.
+
+    CS2 answers a bare cvar name with `name = value` (sometimes followed by flag lines);
+    older builds use `"name" = "value" ( def. "x" )`. Returns the raw string or None.
+    """
+    m = re.search(r'(?mi)^\s*"?%s"?\s*=\s*"?([^"\s]*)"?' % re.escape(name), text or "")
+    return m.group(1) if m else None
+
+
+def cvar_from_raw(spec, raw):
+    """Typed value for a raw string reported by the server (None if unparseable)."""
+    if raw is None:
+        return None
+    t, s = spec["type"], raw.strip().lower()
+    try:
+        if t == "bool":
+            return s in ("1", "true", "yes", "on") or (s.replace(".", "", 1).isdigit() and float(s) != 0)
+        if t == "int":
+            return int(float(s))
+        if t == "float":
+            return round(float(s), 4)
+    except ValueError:
+        return None
+    if t == "enum":
+        if spec["choices"] and s.replace(".", "", 1).isdigit() and spec["choices"][0].isdigit():
+            s = str(int(float(s)))
+        return s
+    return raw
+
+
+def coerce_cvar(spec, value):
+    """Validate a client value against the spec; return the RCON argument string or raise."""
+    name, t = spec["cvar"], spec["type"]
+    if isinstance(value, bool):
+        value = int(value)
+    s = str(value if value is not None else "").strip().lower()
+    if t == "bool":
+        if s in ("1", "true", "on", "yes"):
+            return "1"
+        if s in ("0", "false", "off", "no"):
+            return "0"
+        raise ApiError(400, "%s must be true/false or 1/0" % name)
+    if t == "enum":
+        if s not in (spec["choices"] or ()):
+            raise ApiError(400, "%s must be one of: %s" % (name, ", ".join(spec["choices"] or ())))
+        return s
+    if t == "action":
+        if s not in ("1", "true", "run"):
+            raise ApiError(400, "%s is an action; send 1 to run it" % name)
+        return ""
+    if not re.fullmatch(r"-?\d+(\.\d+)?", s):
+        raise ApiError(400, "%s must be a number" % name)
+    num = float(s)
+    if t == "int":
+        if num != int(num):
+            raise ApiError(400, "%s must be a whole number" % name)
+        num = int(num)
+    if (spec["min"] is not None and num < spec["min"]) or (spec["max"] is not None and num > spec["max"]):
+        raise ApiError(400, "%s must be between %s and %s" % (name, spec["min"], spec["max"]))
+    return str(num) if t == "int" else ("%g" % num)
+
+
+def read_cvars(names):
+    """Read cvars over RCON. One chained query per call, then a single-name retry for misses."""
+    names = [n for n in names if CVARS[n]["type"] != "action"]
+    out = {}
+    if names:
+        text = rcon(";".join(names))
+        for n in names:
+            out[n] = parse_cvar(n, text)
+        for n in [n for n in names if out[n] is None]:
+            out[n] = parse_cvar(n, rcon(n))
+    return {n: cvar_from_raw(CVARS[n], raw) for n, raw in out.items()}
+
+
+def cvars_view(fresh=False):
+    """Grouped cvar specs with current values (cached CVAR_TTL seconds)."""
+    if fresh:
+        _cache.pop("cvars", None)
+    err = None
+    try:
+        values = cached("cvars", CVAR_TTL, lambda: read_cvars(list(CVARS)))
+    except RconError as exc:
+        values, err = {}, str(exc)
+    groups = [{"name": g, "items": [dict({k: v for k, v in CVARS[it[0]].items() if k != "group"},
+                                         value=values.get(it[0])) for it in items]}
+              for g, items in CVAR_GROUPS]
+    return {"groups": groups, "ttl": CVAR_TTL, "error": err, "read_at": int(time.time())}
+
+
+def apply_cvars(req, wanted):
+    """Validate every requested change first (all-or-nothing), then apply and audit each."""
+    if not isinstance(wanted, dict) or not wanted:
+        raise ApiError(400, 'body must be {"set": {"cvar": value, ...}}')
+    unknown = [str(k)[:64] for k in wanted if k not in CVARS]
+    if unknown:
+        audit(req.email, "cvars rejected", False, "not allowlisted: " + ", ".join(unknown[:10]))
+        raise ApiError(400, "not an editable setting: " + ", ".join(unknown[:10]), rejected=unknown[:50])
+    plan = [(CVARS[k], coerce_cvar(CVARS[k], v)) for k, v in wanted.items()]
+    before = (_cache.get("cvars") or (0, {}))[1]
+    results = []
+    for spec, arg in plan:
+        name = spec["cvar"]
+        cmd = name if spec["type"] == "action" else "%s %s" % (name, arg)
+        try:
+            out = rcon(cmd)
+        except RconError as exc:
+            audit(req.email, "cvar " + cmd, False, str(exc))
+            raise
+        audit(req.email, "cvar " + cmd, True, ("was %s" % before[name]) if name in before else "")
+        results.append({"cvar": name, "sent": arg, "output": out.strip()[:300]})
+    _cache.pop("cvars", None)
+    _cache.pop("state", None)
+    applied = read_cvars([s["cvar"] for s, _ in plan])
+    for r in results:
+        r["value"] = applied.get(r["cvar"])
+    return {"ok": True, "applied": results, "values": applied}
+
+
 # ------------------------------------------------------------------ routes
 ROUTES = {}
 
@@ -996,7 +1172,11 @@ def int_arg(value, lo, hi, default):
 SIMPLE_GETS = (
     ("/api/me", "viewer", lambda req: {"email": req.email, "role": req.role}),
     ("/api/state", "viewer", lambda req: server_state()),
-    ("/api/maps/installed", "viewer", lambda req: {"dir": MAPS_DIR, "maps": disk_maps(), "extra": load_favs()}),
+    ("/api/maps/installed", "viewer", lambda req: {"dir": MAPS_DIR, "maps": disk_maps(), "extra": load_favs(),
+                                                    "max_upload": MAX_UPLOAD, "extensions": [".vpk", ".bsp"]}),
+    ("/api/version", "viewer", lambda req: {"version": APP_VERSION, "build": APP_BUILD, "started": int(STARTED),
+                                            "uptime_s": int(time.time() - STARTED)}),
+    ("/api/cvars", "viewer", lambda req: cvars_view(req.q("fresh") == "1")),
     ("/api/modes", "viewer", lambda req: {"modes": cached("modes", 60, list_modes), "current": current_mode()}),
     ("/api/plugins", "viewer", lambda req: {"plugins": parse_plugins(rcon("css_plugins list"))}),
     ("/api/plugins/manage", "viewer", lambda req: plugin_entries()),
@@ -1076,7 +1256,17 @@ def api_mode(req):
         raise
     set_mode(target)
     audit(req.email, "mode " + target, True)
-    return {"ok": True, "output": out, "mode": target}
+    _cache.pop("cvars", None)
+    if req.body.get("restart"):
+        rs = try_rcon("mp_restartgame 1")
+        out += "\n" + rs
+        audit(req.email, "mp_restartgame 1", not rs.startswith("(rcon unavailable"), "after mode " + target)
+    return {"ok": True, "output": out, "mode": target, "restarted": bool(req.body.get("restart"))}
+
+
+@route("POST", "/api/cvars", "admin")
+def api_cvars_post(req):
+    return apply_cvars(req, req.body.get("set"))
 
 
 @route("POST", "/api/moderation", "admin")

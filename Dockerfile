@@ -7,6 +7,11 @@ LABEL org.opencontainers.image.title="CS2 Server Console" \
 WORKDIR /app
 COPY app.py index.html ./
 
+ARG APP_VERSION=dev
+ARG APP_BUILD=
+ENV APP_VERSION=$APP_VERSION \
+    APP_BUILD=$APP_BUILD
+
 ENV DATA_DIR=/data \
     CSGO_DIR=/csgo \
     PORT=8088 \

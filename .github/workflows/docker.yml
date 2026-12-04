@@ -34,6 +34,9 @@ jobs:
         with:
           context: .
           push: true
+          build-args: |
+            APP_VERSION=${{ github.ref_type == 'tag' && github.ref_name || 'main' }}
+            APP_BUILD=${{ github.sha }}
           tags: |
             ghcr.io/${{ github.repository_owner }}/cs2-server-console:latest
             ghcr.io/${{ github.repository_owner }}/cs2-server-console:${{ github.sha }}
