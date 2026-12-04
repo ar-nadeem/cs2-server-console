@@ -1,6 +1,6 @@
 services:
   cs2-console:
-    image: ghcr.io/OWNER/cs2-server-console:latest
+    image: ghcr.io/ar-nadeem/cs2-server-console:latest
     # build: .
     container_name: cs2-console
     restart: unless-stopped

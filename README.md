@@ -50,7 +50,7 @@ docker run -d --name cs2-console --restart unless-stopped \
   -e SESSION_SECRET="$(openssl rand -hex 32)" \
   -v /srv/cs2-console:/data \
   -v /srv/cs2/game/csgo:/csgo \
-  ghcr.io/OWNER/cs2-server-console:latest
+  ghcr.io/ar-nadeem/cs2-server-console:latest
 ```
 
 Open `http://localhost:8088` and sign in with the admin credentials you passed. If
