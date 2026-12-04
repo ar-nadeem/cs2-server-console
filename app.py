@@ -1244,7 +1244,7 @@ def api_map(req):
     return {"ok": True, "output": out, "map": target}
 
 
-@route("POST", "/api/mode", "admin")
+@route("POST", "/api/mode", "operator")
 def api_mode(req):
     target = str(req.body.get("mode") or "").strip()
     if target not in set(cached("modes", 60, list_modes)):
@@ -1264,7 +1264,7 @@ def api_mode(req):
     return {"ok": True, "output": out, "mode": target, "restarted": bool(req.body.get("restart"))}
 
 
-@route("POST", "/api/cvars", "admin")
+@route("POST", "/api/cvars", "operator")
 def api_cvars_post(req):
     return apply_cvars(req, req.body.get("set"))
 
@@ -1281,7 +1281,7 @@ def api_moderation_post(req):
     return {"ok": True, "blacklist": terms}
 
 
-@route("POST", "/api/addmap", "admin")
+@route("POST", "/api/addmap", "operator")
 def api_addmap(req):
     raw = str(req.body.get("map") or "").strip()
     if not raw or len(raw) > 80:
@@ -1303,7 +1303,7 @@ def api_addmap(req):
     return {"ok": True, "map": name, "note": "added to list; it must exist on disk to load"}
 
 
-@route("POST", "/api/maps/upload", "admin")
+@route("POST", "/api/maps/upload", "operator")
 def api_maps_upload(req):
     fn = os.path.basename(str(req.body.get("filename") or "").replace("\\", "/"))
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_\-.]{0,63}\.(vpk|bsp)", fn, re.I):

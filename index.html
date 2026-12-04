@@ -147,8 +147,8 @@ footer{max-width:1500px;margin:0 auto;padding:0 18px 22px;color:var(--tx3);font-
 
 <section class="tab" data-tab="Modes"><div class="card">
   <h2>Game mode <span class="tag ok" id="modeNow">-</span><span class="spacer"></span>
-    <label class="tog" data-role="admin" style="text-transform:none;letter-spacing:0"><input type="checkbox" id="modeRestart" checked> restart the round after switching</label></h2>
-  <div class="help">Click a tile to switch. It runs <code>exec &lt;mode&gt;.cfg</code> on the live server. Modes are cfg files in <code>csgo/cfg</code> that have a matching <code>&lt;mode&gt;_settings.cfg</code>; unrecognised ones show under their file name. <span data-role="admin">Owner only.</span></div>
+    <label class="tog" data-role="operator" style="text-transform:none;letter-spacing:0"><input type="checkbox" id="modeRestart" checked> restart the round after switching</label></h2>
+  <div class="help">Click a tile to switch. It runs <code>exec &lt;mode&gt;.cfg</code> on the live server. Modes are cfg files in <code>csgo/cfg</code> that have a matching <code>&lt;mode&gt;_settings.cfg</code>; unrecognised ones show under their file name. Operators and the owner can switch modes.</div>
   <div class="tiles" id="modes"></div>
 </div></section>
 
@@ -178,7 +178,7 @@ footer{max-width:1500px;margin:0 auto;padding:0 18px 22px;color:var(--tx3);font-
     <select id="mapSel" size="12" style="height:auto"></select>
     <div class="row" style="margin-top:8px"><input id="mapFilter" placeholder="Filter maps"><button id="btnMap" data-role="operator">Change map</button></div>
   </div>
-  <div class="card s8" data-role="admin">
+  <div class="card s8" data-role="operator">
     <h2>Upload a map file</h2>
     <label class="drop" id="mapDrop" for="mapFile"><b>Drop a map file here, or click to choose one</b>
       <span class="help">Accepted: <code id="mapExts">.vpk .bsp</code> · max <b id="mapMax">64 MB</b> · saved to <code>csgo/maps/</code></span>
@@ -188,13 +188,13 @@ footer{max-width:1500px;margin:0 auto;padding:0 18px 22px;color:var(--tx3);font-
     <div class="help" id="mapProg" style="margin-top:8px"></div>
     <div class="row hidden" id="mapDone" style="margin-top:6px"><span>Uploaded map: <code id="mapDoneName"></code></span><button data-role="operator" id="btnMapNow">Switch to it now</button></div>
   </div>
-  <div class="card s6" data-role="admin">
+  <div class="card s6" data-role="operator">
     <h2>Steam Workshop map</h2>
     <div class="help"><b>How this works:</b> runs <code>host_workshop_map &lt;id&gt;</code>; the server downloads the map and switches to it immediately. The ID is the number at the end of the workshop URL. Needs a Steam Web API key (<code>-authkey</code> on the server launch line).</div>
     <div class="row"><input id="wsId" inputmode="numeric" placeholder="e.g. 3070290240"><button id="btnWs">Load workshop map</button></div>
     <pre class="out" id="wsOut"></pre>
   </div>
-  <div class="card s6" data-role="admin">
+  <div class="card s6" data-role="operator">
     <h2>Map already on the server</h2>
     <div class="help"><b>How this works:</b> map files in <code>csgo/maps</code> show up automatically. If the server can load a map that isn't listed (e.g. from a VPK or addon), add its name so it appears under "Change map". Nothing is downloaded.</div>
     <div class="row"><input id="newMap" placeholder="e.g. de_cache"><button class="ghost" id="btnAddMap">Add name</button></div>
@@ -335,7 +335,7 @@ var MODE_INFO={comp:['Competitive','5v5, full economy, MR12 with halftime.'],com
   battle:['Battle Royale','Last player standing with loot.'],br:['Battle Royale','Last player standing with loot.']};
 function modeInfo(m){var k=m.toLowerCase(),i=MODE_INFO[k];if(i)return i;
   if(/^valve[-_]/.test(k))return['Valve defaults: '+m.replace(/^valve[-_]/i,'').replace(/[-_]/g,' '),'Stock Valve gamemode settings.'];return[m,'Custom cfg']}
-function loadModes(){api('/api/modes').then(function(r){var admin=can('admin');setText('modeNow',r.current?modeInfo(r.current)[0]:'none');
+function loadModes(){api('/api/modes').then(function(r){var admin=can('operator');setText('modeNow',r.current?modeInfo(r.current)[0]:'none');
   fill('modes',r.modes.length?r.modes.map(function(m){var i=modeInfo(m),on=m===r.current;
     var t=h('button',{class:'tile'+(on?' on':''),title:admin?'Switch to '+i[0]:'Owner only',onclick:function(){var b=this,rs=$('modeRestart').checked;
       ask('Switch to '+i[0]+'?','Runs exec '+m+'.cfg on the live server'+(rs?', then restarts the round (mp_restartgame 1).':'. The current round keeps going.'),{ok:'Switch mode'}).then(function(ok){
@@ -423,7 +423,7 @@ function changeMap(btn,m){if(!m)return;ask('Change map to '+m+'?','Every player 
 
 /* ---------- settings (cvars) ---------- */
 function cvStr(it,v){return v==null?'':it.type==='bool'?(v?'1':'0'):String(v)}
-function cvField(it,group){var admin=can('admin'),inp,f={it:it,group:group,orig:cvStr(it,it.value)};
+function cvField(it,group){var admin=can('operator'),inp,f={it:it,group:group,orig:cvStr(it,it.value)};
   if(it.type==='action'){var b=h('button',{class:'ghost sm',text:'Run '+it.cvar,onclick:function(){var btn=this;ask(it.label+'?',it.help,{ok:'Run'}).then(function(ok){
       if(ok)act(btn,api('/api/cvars',{set:(function(o){o[it.cvar]='1';return o})({})}),null,it.cvar+' sent')})}});if(!admin)b.disabled=true;
     return h('div',{class:'cvf'},[h('div',{class:'lab'},[it.label,h('code',{text:it.cvar})]),h('div',{style:'text-align:right'},[b]),h('div',{class:'help',text:it.help})])}
@@ -441,7 +441,7 @@ function cvMark(f){f.el.classList.toggle('dirty',cvDirty(f));cvGroupState(f.grou
 function cvGroupFields(g){return Object.keys(S.cvf).map(function(k){return S.cvf[k]}).filter(function(f){return f.group===g})}
 function cvGroupState(g){var n=cvGroupFields(g).filter(cvDirty).length,c=S.cvg[g];if(!c)return;c.apply.disabled=!n;c.count.textContent=n?n+' unsaved':'';c.count.classList.toggle('hidden',!n)}
 function cvSetOrig(name,v,raw){var f=S.cvf[name];if(!f||!f.get)return;f.orig=raw!=null?String(raw):cvStr(f.it,v);if(raw==null)f.it.value=v;f.set(f.orig);f.el.classList.remove('dirty')}
-function renderCvars(r){S.cvf={};S.cvg={};var admin=can('admin');
+function renderCvars(r){S.cvf={};S.cvg={};var admin=can('operator');
   fill('cvGroups',(r.error?[h('div',{class:'card s12'},[h('span',{class:'tag bad',text:'RCON'}),' Could not read values: '+r.error])]:[]).concat(r.groups.map(function(g){
     var apply=h('button',{text:'Apply changes',onclick:function(){cvApply(g.name,this)}}),count=h('span',{class:'tag warn hidden'});apply.disabled=true;
     var reset=h('button',{class:'ghost',text:'Reset to current',title:'Discard edits and re-read from the server',onclick:function(){cvReset(g.name,this)}});
