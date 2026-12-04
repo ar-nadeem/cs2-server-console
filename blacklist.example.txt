@@ -1,0 +1,12 @@
+# blocked terms - one per line, matched against every console command.
+# Short terms (under 7 characters) match whole words only, so "grape" does not
+# trip "rape" and "skyscraper" does not trip "kys".
+# Longer terms and anything containing punctuation match anywhere in the string,
+# ignoring separators, and common leet substitutions (4->a, 0->o, 3->e, 1->i,
+# 5->s, 7->t) are folded before matching.
+#
+# Copy this file to DATA_DIR/blacklist.txt and add your own entries:
+#
+# badword
+# another-bad-phrase
+# discord.gg

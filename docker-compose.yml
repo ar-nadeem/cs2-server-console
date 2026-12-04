@@ -1,0 +1,20 @@
+services:
+  cs2-console:
+    image: ghcr.io/OWNER/cs2-server-console:latest
+    # build: .
+    container_name: cs2-console
+    restart: unless-stopped
+    ports:
+      - "8088:8088"
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+      CSGO_DIR: /csgo
+    volumes:
+      - ./data:/data
+      # Point this at your CS2 server's csgo directory. Drop the mount (or use
+      # ":ro") if you only want the console and never edit maps/plugins/configs.
+      - /srv/cs2/game/csgo:/csgo
+    security_opt:
+      - no-new-privileges:true

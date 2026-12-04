@@ -1,0 +1,1356 @@
+#!/usr/bin/env python3
+"""CS2 server console: RCON, maps, modes, plugins, configs, admins, bans, metrics.
+
+Single-file stdlib app with a persistent RCON connection, short-lived caches,
+per-user accounts (admin/operator/viewer) and an audit log. /csgo is mounted
+read-write, but every write goes through assert_writable(), which only allows
+WRITE_ROOTS (cfg, CSS plugins, CSS configs, and maps/ for uploads).
+"""
+
+import base64
+import binascii
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import struct
+import threading
+import time
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+
+DATA_DIR = os.environ.get("DATA_DIR", "/data")
+CSGO_DIR = os.environ.get("CSGO_DIR", "/csgo")
+USERS_FILE = os.path.join(DATA_DIR, "users.json")
+AUDIT_FILE = os.path.join(DATA_DIR, "audit.log")
+STATE_FILE = os.path.join(DATA_DIR, "current_mode.txt")
+FAV_FILE = os.path.join(DATA_DIR, "extra_maps.json")
+METRICS_FILE = os.path.join(DATA_DIR, "metrics.jsonl")
+BACKUP_DIR = os.path.join(DATA_DIR, "config-backups")
+TRASH_DIR = os.path.join(DATA_DIR, "plugin-trash")
+BLACKLIST_FILE = os.path.join(DATA_DIR, "blacklist.txt")
+INDEX_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
+
+CFG_DIR = os.path.join(CSGO_DIR, "cfg")
+MAPS_DIR = os.path.join(CSGO_DIR, "maps")
+CSS_DIR = os.path.join(CSGO_DIR, "addons", "counterstrikesharp")
+PLUGINS_DIR = os.path.join(CSS_DIR, "plugins")
+DISABLED_DIR = os.path.join(PLUGINS_DIR, "disabled")
+CSS_CFG_DIR = os.path.join(CSS_DIR, "configs")
+SM_ADMINS_FILE = os.path.join(CSGO_DIR, "addons", "sourcemod", "configs", "admins_simple.ini")
+WRITE_ROOTS = (CFG_DIR, PLUGINS_DIR, CSS_CFG_DIR, MAPS_DIR)
+FILE_ROOTS = {"cfg": CFG_DIR, "css": CSS_CFG_DIR}
+TEXT_EXT = (".cfg", ".txt", ".json", ".jsonc", ".ini", ".toml", ".yml", ".yaml", ".vdf", ".kv3", ".conf")
+
+MAX_JSON = 1024 * 1024
+MAX_UPLOAD_BODY = 92 * 1024 * 1024
+MAX_UPLOAD = 64 * 1024 * 1024
+MAX_UNZIPPED = 256 * 1024 * 1024
+MAX_TEXT = 256 * 1024
+METRICS_KEEP = 7 * 86400
+METRICS_EVERY = 60
+
+OPERATOR_ALLOWED = {
+    "status", "stats", "users", "timeleft", "say", "say_team", "getpos", "help",
+    "maps", "mapgroup", "changelevel", "kickid", "banid", "listplayers", "css_plugins",
+    "css_gamemode", "css_maps", "mp_restartgame", "mp_warmup_end", "mp_pause_match",
+    "mp_unpause_match", "mp_scrambleteams", "mp_swapteams", "mp_forcecamera",
+    "mp_freezetime", "mp_maxrounds", "mp_timelimit", "mp_roundtime", "mp_limitteams",
+    "mp_autoteambalance", "bot_kick", "bot_add", "sv_cheats",
+}
+OPERATOR_PREFIXES = ("mp_", "sm_", "css_", "bot_")
+ADMIN_ONLY = {
+    "hostname", "sv_password", "rcon_password", "sv_setsteamaccount", "sv_lan",
+    "exec", "quit", "exit", "sv_cheats", "meta", "plugin_unload", "plugin_load",
+    "logaddress_add", "logaddress_del", "sv_visiblemaxplayers", "sv_tags",
+}
+# Shipped empty on purpose: no word list is bundled with this project.
+# The file is created on first run with this comment; add one term per line.
+# Short terms (<7 chars) match whole words; longer terms and terms containing
+# punctuation match anywhere, ignoring separators. See blacklist.example.txt.
+DEFAULT_BLACKLIST = [
+    "# one term per line. Short terms match whole words, longer terms match anywhere.",
+]
+ROLE_RANK = {"viewer": 0, "operator": 1, "admin": 2}
+
+STEAMID_RE = re.compile(r"^(STEAM_[0-5]:[01]:\d{1,10}|\[U:1:\d{1,10}\]|7656119\d{10})$")
+STEAMID64_RE = re.compile(r"^7656119\d{10}$")
+IP_RE = re.compile(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
+USERID_RE = re.compile(r"^#?\d{1,5}$")
+SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\- ]{0,79}$")
+ADMINS_NAME_RE = re.compile(r"^admins?\.json$", re.I)
+SECRET_RE = re.compile(
+    r'(?im)((?:^\s*|[{,]\s*)"?((?:rcon_password|sv_setsteamaccount|[\w.]*(?:password|passwd|apikey|api_key|token|secret)\w*))"?'
+    r'\s*[:=]?\s*)("[^"\n]*"|[^\s",}]+)')
+REDACTED = "__REDACTED__"
+
+RCON_HOST = os.environ.get("RCON_HOST", "127.0.0.1")
+RCON_PORT = int(os.environ.get("RCON_PORT", "27015"))
+RCON_PASSWORD = os.environ.get("RCON_PASSWORD", "")
+PORT = int(os.environ.get("PORT", "8088"))
+BIND = os.environ.get("BIND", "0.0.0.0")
+SECRET = os.environ.get("SESSION_SECRET", "") or secrets.token_hex(32)
+CF_EMAIL_HEADER = "Cf-Access-Authenticated-User-Email"
+TRUST_CF = os.environ.get("TRUST_CF_ACCESS", "0") == "1"
+SESSION_TTL = 12 * 3600
+
+_audit_lock = threading.Lock()
+_mode_lock = threading.Lock()
+_metrics_lock = threading.Lock()
+_files_lock = threading.Lock()
+
+
+class ApiError(Exception):
+    """An error returned to the client as {"error": msg, **extra} with an HTTP status."""
+
+    def __init__(self, code, msg, **extra):
+        super().__init__(msg)
+        self.code, self.body = code, dict(extra, error=msg)
+
+
+# ------------------------------------------------------------------ moderation
+def load_blacklist():
+    """Return blacklist terms, creating the default file on first use."""
+    if not os.path.exists(BLACKLIST_FILE):
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(BLACKLIST_FILE, "w", encoding="utf-8") as f:
+            f.write("\n".join(DEFAULT_BLACKLIST) + "\n")
+    with open(BLACKLIST_FILE, encoding="utf-8") as f:
+        return [s for s in (line.strip().lower() for line in f) if s and not s.startswith("#")]
+
+
+def save_blacklist(terms):
+    """Atomically replace the blacklist file."""
+    tmp = BLACKLIST_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(terms) + "\n")
+    os.replace(tmp, BLACKLIST_FILE)
+
+
+def normalise(text):
+    """Lowercase and strip everything except a-z0-9."""
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+_re_cache = {}
+_LEET = str.maketrans({"4": "a", "0": "o", "3": "e", "1": "i", "5": "s", "7": "t",
+                       "@": "a", "$": "s", "!": "i", "|": "l"})
+
+
+def _word_regex(alpha):
+    """Whole-word regex for alpha that tolerates separators between letters."""
+    rx = _re_cache.get(alpha)
+    if rx is None:
+        body = r"[^a-z0-9]*".join(re.escape(c) for c in alpha)
+        rx = re.compile(r"(?<![a-z0-9])" + body + r"(?![a-z0-9])", re.I)
+        _re_cache[alpha] = rx
+    return rx
+
+
+def blocked_terms(text, terms):
+    """Short terms match whole words (so 'grape'/'skyscraper' pass); long terms and
+    terms containing punctuation match as substrings, with separators ignored."""
+    raw = text or ""
+    norm = normalise(raw)
+    hits = []
+    for t in terms:
+        tl = (t or "").strip().lower()
+        alpha = normalise(tl)
+        if not alpha:
+            continue
+        if any((not c.isalnum()) and c not in " -" for c in tl):
+            if tl in raw.lower():
+                hits.append(t)
+        elif len(alpha) >= 7:
+            if alpha in norm:
+                hits.append(t)
+        elif _word_regex(alpha).search(raw) or _word_regex(alpha).search(raw.translate(_LEET)):
+            hits.append(t)
+    return hits
+
+
+def policy_check(cmd, role):
+    """Return (allowed, reason). Admin skips the command allowlist but not the blacklist."""
+    words = cmd.strip().split()
+    if not words:
+        return False, "empty command"
+    first = words[0].lower()
+    hits = blocked_terms(cmd, load_blacklist())
+    if hits:
+        return False, "blocked term: " + ", ".join(hits[:3])
+    if role == "admin":
+        return True, ""
+    if ";" in cmd or "\n" in cmd or "\r" in cmd:
+        return False, "command chaining is restricted to the owner"
+    if first in ADMIN_ONLY:
+        return False, "that command is restricted to the owner"
+    if first in OPERATOR_ALLOWED or first.startswith(OPERATOR_PREFIXES):
+        if first == "changelevel" and len(words) != 2:
+            return False, "usage: changelevel <map>"
+        return True, ""
+    return False, "command not allowed for your role: " + first
+
+
+# ------------------------------------------------------------------ auth
+def hash_pw(pw, salt=None):
+    """PBKDF2-SHA256 hash formatted as salt$hex."""
+    salt = salt or secrets.token_hex(16)
+    return "%s$%s" % (salt, hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 120000).hex())
+
+
+def check_pw(pw, stored):
+    """Constant-time password check."""
+    try:
+        salt, _ = stored.split("$", 1)
+    except ValueError:
+        return False
+    return hmac.compare_digest(hash_pw(pw, salt), stored)
+
+
+def load_users():
+    """Return the users dict (email -> record)."""
+    if not os.path.exists(USERS_FILE):
+        return {}
+    with open(USERS_FILE, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_users(users):
+    """Atomically write users.json with 0600 permissions."""
+    tmp = USERS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(users, f, indent=2, sort_keys=True)
+    os.replace(tmp, USERS_FILE)
+    os.chmod(USERS_FILE, 0o600)
+
+
+def bootstrap():
+    """Create data dirs and the first admin from ADMIN_EMAIL/ADMIN_PASSWORD."""
+    for d in (DATA_DIR, BACKUP_DIR, TRASH_DIR):
+        os.makedirs(d, exist_ok=True)
+    users = load_users()
+    if not users:
+        email = os.environ.get("ADMIN_EMAIL", "")
+        pw = os.environ.get("ADMIN_PASSWORD", "")
+        if email and pw:
+            users[email.lower()] = {"pw": hash_pw(pw), "role": "admin", "name": "owner"}
+            save_users(users)
+
+
+def make_session(email):
+    """Signed, expiring session token."""
+    payload = "%s|%d" % (email, int(time.time()) + SESSION_TTL)
+    sig = hmac.new(SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()[:32]
+    return base64.urlsafe_b64encode(("%s|%s" % (payload, sig)).encode()).decode()
+
+
+def read_session(token):
+    """Return the email in a valid token, else None."""
+    try:
+        email, exp, sig = base64.urlsafe_b64decode(token.encode()).decode().rsplit("|", 2)
+        want = hmac.new(SECRET.encode(), ("%s|%s" % (email, exp)).encode(), hashlib.sha256).hexdigest()[:32]
+        if not hmac.compare_digest(sig, want) or int(exp) < int(time.time()):
+            return None
+        return email
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# ------------------------------------------------------------------ rcon
+class RconError(Exception):
+    pass
+
+
+class Rcon:
+    """One persistent connection, reconnecting on failure."""
+
+    def __init__(self, host, port, password, timeout=4.0):
+        self.host, self.port, self.password = host, port, password
+        self.timeout = timeout
+        self.sock = None
+        self.lock = threading.Lock()
+        self.last_ok = 0.0
+
+    def _connect(self):
+        self.close()
+        s = socket.create_connection((self.host, self.port), timeout=self.timeout)
+        s.settimeout(self.timeout)
+        self._send(s, 1, 3, self.password)
+        pkt_id, _, _ = self._recv(s)
+        if pkt_id == -1:
+            s.close()
+            raise RconError("RCON auth failed")
+        self.sock = s
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+    @staticmethod
+    def _send(sock, pkt_id, pkt_type, body):
+        """Frame: size(=8+len(body)+2) | id | type | body | \\0\\0."""
+        data = struct.pack("<ii", pkt_id, pkt_type) + body.encode("utf-8") + b"\x00\x00"
+        sock.sendall(struct.pack("<i", len(data)) + data)
+
+    @staticmethod
+    def _recv(sock):
+        raw = b""
+        while len(raw) < 4:
+            chunk = sock.recv(4 - len(raw))
+            if not chunk:
+                raise RconError("connection closed")
+            raw += chunk
+        (size,) = struct.unpack("<i", raw)
+        if size < 10 or size > 8 * 1024 * 1024:
+            raise RconError("bad packet size")
+        data = b""
+        while len(data) < size:
+            chunk = sock.recv(size - len(data))
+            if not chunk:
+                raise RconError("connection closed")
+            data += chunk
+        pkt_id, _ = struct.unpack("<ii", data[:8])
+        return pkt_id, 0, data[8:-2].decode("utf-8", "replace")
+
+    def execute(self, command):
+        with self.lock:
+            for attempt in (1, 2):
+                try:
+                    if self.sock is None:
+                        self._connect()
+                    self._send(self.sock, 2, 2, command)
+                    out = []
+                    _, _, body = self._recv(self.sock)
+                    if body:
+                        out.append(body)
+                    self.sock.settimeout(0.12)
+                    try:
+                        while len(out) < 400:
+                            try:
+                                _, _, body = self._recv(self.sock)
+                            except (socket.timeout, RconError):
+                                break
+                            if body:
+                                out.append(body)
+                    finally:
+                        self.sock.settimeout(self.timeout)
+                    self.last_ok = time.time()
+                    return "\n".join(out)
+                except (OSError, RconError):
+                    self.close()
+                    if attempt == 2:
+                        raise
+        raise RconError("unreachable")
+
+    def info(self):
+        return {"connected": self.sock is not None, "last_ok": self.last_ok}
+
+
+RCON = Rcon(RCON_HOST, RCON_PORT, RCON_PASSWORD)
+_cache = {}
+
+
+def rcon(cmd):
+    """Run an RCON command; network errors become RconError and the password is masked."""
+    try:
+        out = RCON.execute(cmd)
+    except OSError as exc:
+        raise RconError("rcon: %s" % (exc.strerror or exc.__class__.__name__)) from None
+    return out.replace(RCON_PASSWORD, "********") if len(RCON_PASSWORD) >= 4 else out
+
+
+def try_rcon(cmd):
+    """Best-effort RCON for optional follow-ups; returns output or the error text."""
+    try:
+        return rcon(cmd)
+    except RconError as exc:
+        return "(rcon unavailable: %s)" % exc
+
+
+def cached(key, ttl, fn):
+    """Memoise fn() for ttl seconds."""
+    now = time.time()
+    hit = _cache.get(key)
+    if hit and now - hit[0] < ttl:
+        return hit[1]
+    val = fn()
+    _cache[key] = (now, val)
+    return val
+
+
+def audit(email, command, ok, detail=""):
+    """Append one JSON line to the audit log."""
+    rec = {"ts": int(time.time()), "user": email, "cmd": command, "ok": ok, "detail": str(detail)[:300]}
+    with _audit_lock:
+        with open(AUDIT_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+
+
+def run_cmd(req, cmd):
+    """Policy-check, execute and audit a console command for the requesting user."""
+    allowed, reason = policy_check(cmd, req.role)
+    if not allowed:
+        audit(req.email, cmd, False, reason)
+        raise ApiError(403, reason, blocked=True)
+    try:
+        out = rcon(cmd)
+    except RconError as exc:
+        audit(req.email, cmd, False, str(exc))
+        raise
+    audit(req.email, cmd, True)
+    _cache.pop("state", None)
+    return out
+
+
+# ------------------------------------------------------------------ filesystem guards
+def safe_path(root, rel=""):
+    """Resolve rel under root, refusing absolute paths, '..' and symlink escapes."""
+    rel = (rel or "").replace("\\", "/")
+    if rel.startswith("/") or "\x00" in rel:
+        raise ApiError(400, "invalid path")
+    base = os.path.realpath(root)
+    full = os.path.realpath(os.path.join(base, rel))
+    if full != base and not full.startswith(base + os.sep):
+        raise ApiError(400, "path outside allowed directory")
+    return full
+
+
+def assert_writable(path):
+    """Return the real path if it is inside WRITE_ROOTS, else refuse."""
+    real = os.path.realpath(path)
+    for root in WRITE_ROOTS:
+        r = os.path.realpath(root)
+        if real == r or real.startswith(r + os.sep):
+            return real
+    raise ApiError(403, "refusing to write outside the allowed game directories")
+
+
+def write_bytes(path, data):
+    """Atomically write data inside WRITE_ROOTS, creating parent dirs."""
+    path = assert_writable(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".cs2console-tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def backup_file(path):
+    """Copy an existing file to DATA_DIR/config-backups; return the backup path."""
+    if not os.path.isfile(path):
+        return None
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    rel = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.relpath(path, CSGO_DIR))
+    dst = os.path.join(BACKUP_DIR, "%s.%s" % (rel, time.strftime("%Y%m%d-%H%M%S")))
+    shutil.copy2(path, dst)
+    return dst
+
+
+def decode_b64(value, limit):
+    """Decode base64 (data: URLs allowed) with a size cap."""
+    value = str(value or "")
+    if value.startswith("data:"):
+        value = value.split(",", 1)[-1]
+    if len(value) > limit * 4 // 3 + 8:
+        raise ApiError(413, "file too large (max %d MB)" % (limit // 1048576))
+    try:
+        data = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        raise ApiError(400, "invalid base64 data") from None
+    if not data or len(data) > limit:
+        raise ApiError(413 if data else 400, "file empty or too large")
+    return data
+
+
+def dir_size(path):
+    """Total bytes of a file or directory tree."""
+    if os.path.isfile(path):
+        return os.path.getsize(path)
+    return sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(path) for f in fs)
+
+
+# ------------------------------------------------------------------ maps & modes
+def disk_maps():
+    """Map files in /csgo/maps with sizes."""
+    if not os.path.isdir(MAPS_DIR):
+        return []
+    out = []
+    for fn in sorted(os.listdir(MAPS_DIR)):
+        if fn.endswith((".vpk", ".bsp")) and os.path.isfile(os.path.join(MAPS_DIR, fn)):
+            st = os.stat(os.path.join(MAPS_DIR, fn))
+            out.append({"file": fn, "name": os.path.splitext(fn)[0], "size": st.st_size, "mtime": int(st.st_mtime)})
+    return out
+
+
+def load_favs():
+    """Extra map names added by the owner."""
+    try:
+        with open(FAV_FILE, encoding="utf-8") as f:
+            return list(json.load(f))
+    except (OSError, ValueError):
+        return []
+
+
+def list_maps():
+    """Union of maps reported by the server, map files on disk and the owner's extras."""
+    found = set()
+    try:
+        for line in rcon("maps *").splitlines():
+            name = line.strip()
+            if name and not name.startswith(("L ", "-----", "Map", "maps")):
+                found.add(name)
+    except RconError:
+        pass
+    found.update(m["name"] for m in disk_maps())
+    found.update(load_favs())
+    return sorted(found)
+
+
+def list_modes():
+    """cfg/<name>.cfg files that have a matching <name>_settings.cfg."""
+    if not os.path.isdir(CFG_DIR):
+        return []
+    names = set(os.listdir(CFG_DIR))
+    return [fn[:-4] for fn in sorted(names)
+            if fn.endswith(".cfg") and not fn.endswith("_settings.cfg") and fn[:-4] + "_settings.cfg" in names]
+
+
+def current_mode():
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def set_mode(name):
+    with _mode_lock:
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(name)
+        os.replace(tmp, STATE_FILE)
+
+
+PLAYER_RE = re.compile(r'#\s*(\d+)\s+"([^"]*)"\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(\S*)')
+
+
+def parse_status(text):
+    """Parse `status` output into hostname/map/player info."""
+    info = {"hostname": None, "map": None, "players": [], "max_players": None, "secure": None, "ip": None}
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("hostname"):
+            info["hostname"] = s.split(":", 1)[1].strip()
+        elif s.startswith("udp/ip"):
+            m = re.search(r"\(public ([^)]+)\)", s)
+            if m:
+                info["ip"] = m.group(1)
+        elif s.startswith("players"):
+            m = re.search(r"(\d+) humans,\s*(\d+) bots(?:\s*\((\d+) max\))?", s)
+            if m:
+                info["humans"], info["bots"] = int(m.group(1)), int(m.group(2))
+                info["max_players"] = int(m.group(3)) if m.group(3) else None
+        elif s.startswith("version"):
+            info["secure"] = " secure " in s + " "
+        elif "loaded spawngroup" in s and "SV:" in s:
+            m = re.search(r"\[1:\s*(\S+)\s*\|", s)
+            if m:
+                info["map"] = m.group(1)
+        m = PLAYER_RE.search(line)
+        if m:
+            info["players"].append({
+                "slot": m.group(1), "name": m.group(2), "steamid": m.group(3),
+                "connected": m.group(4), "ping": m.group(5), "loss": m.group(6),
+                "state": m.group(7), "addr": m.group(8),
+            })
+    return info
+
+
+def parse_plugins(text):
+    """Parse `css_plugins list` output."""
+    out = []
+    for line in text.splitlines():
+        m = re.search(r'\[#(\d+):(\w+)\]:\s*"([^"]+)"\s*\(([^)]*)\)\s*by\s*(.+)', line)
+        if m:
+            out.append({"n": int(m.group(1)), "state": m.group(2), "name": m.group(3),
+                        "version": m.group(4), "author": m.group(5).strip()})
+    return out
+
+
+def server_state():
+    """Cached (1.2s) live server status."""
+    def build():
+        info = parse_status(rcon("status"))
+        info["mode"] = current_mode()
+        info["maps"] = len(cached("maps", 45, list_maps))
+        info["modes"] = len(list_modes())
+        info["rcon"] = RCON.info()
+        return info
+    return cached("state", 1.2, build)
+
+
+# ------------------------------------------------------------------ metrics
+_last_prune = [0.0]
+
+
+def sample_metrics():
+    """Append one sample (players, reachability, map) and prune hourly to METRICS_KEEP."""
+    now = int(time.time())
+    try:
+        s = server_state()
+        rec = {"ts": now, "up": True, "players": s.get("humans", len(s["players"])),
+               "max_players": s.get("max_players"), "map": s.get("map")}
+    except Exception:  # noqa: BLE001
+        rec = {"ts": now, "up": False, "players": 0, "max_players": None, "map": None}
+    with _metrics_lock:
+        with open(METRICS_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+        if now - _last_prune[0] > 3600:
+            _last_prune[0] = now
+            keep = [r for r in _read_metrics_unlocked() if r["ts"] >= now - METRICS_KEEP]
+            tmp = METRICS_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(r) + "\n" for r in keep)
+            os.replace(tmp, METRICS_FILE)
+
+
+def _read_metrics_unlocked():
+    out = []
+    try:
+        with open(METRICS_FILE, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return out
+
+
+def metrics_loop():
+    """Background sampler thread body."""
+    time.sleep(5)
+    while True:
+        try:
+            sample_metrics()
+        except OSError as exc:
+            print("metrics write failed: %s" % exc, flush=True)
+        time.sleep(METRICS_EVERY)
+
+
+def metrics_report(hours):
+    """Series for the last `hours` plus uptime/player-time summary."""
+    since = time.time() - hours * 3600
+    with _metrics_lock:
+        series = [r for r in _read_metrics_unlocked() if r.get("ts", 0) >= since]
+    up = [r for r in series if r.get("up")]
+    return {"hours": hours, "interval": METRICS_EVERY, "series": series, "summary": {
+        "samples": len(series), "up_samples": len(up),
+        "uptime_pct": round(100.0 * len(up) / len(series), 1) if series else None,
+        "player_hours": round(sum(r.get("players") or 0 for r in up) * METRICS_EVERY / 3600, 2),
+        "peak": max((r.get("players") or 0 for r in up), default=0)}}
+
+
+# ------------------------------------------------------------------ bans
+def list_bans():
+    """Entries in cfg/banned_user.cfg and cfg/banned_ip.cfg."""
+    out = []
+    for fn, kind in (("banned_user.cfg", "steamid"), ("banned_ip.cfg", "ip")):
+        try:
+            with open(os.path.join(CFG_DIR, fn), encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            m = re.match(r"\s*(?:banid|addip)\s+(\d+(?:\.\d+)?)\s+(\S+)", line)
+            if m:
+                out.append({"type": kind, "id": m.group(2), "minutes": float(m.group(1)), "file": fn})
+    return out
+
+
+def ban_target(value):
+    """Validate a SteamID or IPv4; return (kind, value)."""
+    v = str(value or "").strip()
+    if STEAMID_RE.match(v):
+        return "steamid", v
+    m = IP_RE.match(v)
+    if m and all(int(x) < 256 for x in m.groups()):
+        return "ip", v
+    raise ApiError(400, "expected STEAM_x:y:z, [U:1:n], a 64-bit SteamID or an IPv4 address")
+
+
+def ban_change(req, action, target, minutes=0):
+    """Add or remove a ban via RCON, then persist it with writeid/writeip."""
+    kind, value = ban_target(target)
+    verb = {("add", "steamid"): "banid %d %s" % (minutes, value), ("add", "ip"): "addip %d %s" % (minutes, value),
+            ("remove", "steamid"): "removeid " + value, ("remove", "ip"): "removeip " + value}[(action, kind)]
+    out = run_cmd(req, verb)
+    persist = "writeid" if kind == "steamid" else "writeip"
+    out += "\n" + try_rcon(persist)
+    audit(req.email, persist, True, "after " + verb)
+    return {"ok": True, "output": out.strip(), "bans": list_bans()}
+
+
+# ------------------------------------------------------------------ admins
+def find_admins_file():
+    """First admins.json under the CSS configs dir or a SimpleAdmin plugin dir."""
+    roots = (CSS_CFG_DIR, os.path.join(PLUGINS_DIR, "SimpleAdmin"), os.path.join(PLUGINS_DIR, "CS2-SimpleAdmin"))
+    for root in roots:
+        for dirpath, dirs, files in os.walk(root):
+            if dirpath[len(root):].count(os.sep) >= 3:
+                dirs[:] = []
+            dirs.sort()
+            for fn in sorted(files):
+                if ADMINS_NAME_RE.match(fn):
+                    return os.path.join(dirpath, fn)
+    return None
+
+
+def load_admins():
+    """Return (path, exists, data) for the CSS admins file (default path if none found)."""
+    path = find_admins_file()
+    if not path:
+        return os.path.join(CSS_CFG_DIR, "admins.json"), False, {}
+    with open(path, encoding="utf-8") as f:
+        try:
+            data = json.load(f)
+        except ValueError:
+            raise ApiError(409, "admins file is not valid JSON: " + path) from None
+    if not isinstance(data, dict):
+        raise ApiError(409, "unrecognised admins file format (expected an object): " + path)
+    return path, True, data
+
+
+def read_sourcemod_admins():
+    """Entries from SourceMod admins_simple.ini, if present (read-only)."""
+    out = []
+    try:
+        with open(SM_ADMINS_FILE, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = re.match(r'\s*"([^"]+)"\s+"([^"]*)"', line)
+                if m and not line.lstrip().startswith("//"):
+                    out.append({"identity": m.group(1), "flags": m.group(2)})
+    except OSError:
+        return None
+    return out
+
+
+def admins_view():
+    """Admins from the CSS file plus SourceMod ini (if any)."""
+    path, exists, data = load_admins()
+    entries = [{"name": k, "identity": str(v.get("identity", "")), "groups": v.get("groups", []),
+                "flags": v.get("flags", []), "immunity": v.get("immunity")}
+               for k, v in data.items() if isinstance(v, dict)]
+    sm = read_sourcemod_admins()
+    return {"path": path, "exists": exists, "admins": entries,
+            "sourcemod": {"path": SM_ADMINS_FILE, "admins": sm} if sm is not None else None}
+
+
+def norm_group(value):
+    """Groups start with '#', flags with '@'; bare names become '#name'."""
+    g = str(value or "").strip()
+    if not re.fullmatch(r"[#@]?[A-Za-z0-9_/\-.]{1,64}", g):
+        raise ApiError(400, "group/flag must look like #css/admin or @css/root")
+    return g if g[0] in "#@" else "#" + g
+
+
+def change_admin(data, action, sid, group, name):
+    """Add/remove a group or flag for sid in the CSS admins dict, keeping unknown fields."""
+    key = next((k for k, v in data.items() if isinstance(v, dict) and str(v.get("identity")) == sid), None)
+    field = "flags" if group and group.startswith("@") else "groups"
+    if action == "add":
+        if key is None:
+            key = name or sid
+            if key in data:
+                raise ApiError(409, "an admin named %s already exists" % key)
+            data[key] = {"identity": sid, "flags": [], "groups": [], "immunity": 0}
+        values = data[key].setdefault(field, [])
+        if group not in values:
+            values.append(group)
+        return key
+    if key is None:
+        raise ApiError(404, "no admin with that SteamID64")
+    entry = data[key]
+    if group:
+        entry[field] = [g for g in entry.get(field, []) if g != group]
+    if not group or not (entry.get("groups") or entry.get("flags")):
+        del data[key]
+    return key
+
+
+# ------------------------------------------------------------------ plugins
+def plugin_entries():
+    """Installed CSS plugins (enabled and disabled) annotated with live load state."""
+    try:
+        loaded = parse_plugins(rcon("css_plugins list"))
+    except RconError:
+        loaded = []
+    items = []
+    for base, enabled in ((PLUGINS_DIR, True), (DISABLED_DIR, False)):
+        if not os.path.isdir(base):
+            continue
+        for fn in sorted(os.listdir(base), key=str.lower):
+            p = os.path.join(base, fn)
+            if fn.startswith(".") or (enabled and fn == "disabled") or not (os.path.isdir(p) or fn.endswith(".dll")):
+                continue
+            stem = normalise(fn[:-4] if fn.endswith(".dll") else fn)
+            live = next((x for x in loaded if stem and (stem in normalise(x["name"]) or normalise(x["name"]) in stem)), None)
+            items.append({"name": fn, "kind": "dir" if os.path.isdir(p) else "dll", "enabled": enabled,
+                          "size": dir_size(p), "loaded": live})
+    return {"plugins": items, "loaded": loaded, "dir": PLUGINS_DIR}
+
+
+def plugin_path(name, enabled):
+    """Validated path of an installed plugin."""
+    name = str(name or "")
+    if not SAFE_NAME_RE.match(name) or ".." in name or name == "disabled":
+        raise ApiError(400, "bad plugin name")
+    path = safe_path(PLUGINS_DIR if enabled else DISABLED_DIR, name)
+    return path if os.path.exists(path) else None
+
+
+def move_plugin(name, enable):
+    """Move a plugin between plugins/ and plugins/disabled/."""
+    src = plugin_path(name, not enable)
+    if not src:
+        raise ApiError(404, "plugin not found in %s" % ("disabled/" if enable else "plugins/"))
+    dst = os.path.join(PLUGINS_DIR if enable else DISABLED_DIR, name)
+    if os.path.exists(dst):
+        raise ApiError(409, "destination already exists: " + dst)
+    assert_writable(src)
+    assert_writable(dst)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    os.rename(src, dst)
+
+
+def zip_plan(zf, fallback):
+    """Map safe zip entries to destinations; reject traversal, symlinks and zip bombs."""
+    plan, skipped, total = [], [], 0
+    for info in zf.infolist():
+        raw = info.filename.replace("\\", "/")
+        parts = [p for p in raw.split("/") if p not in ("", ".")]
+        if raw.startswith("/") or ".." in parts or (parts and ":" in parts[0]):
+            raise ApiError(400, "unsafe path in zip: " + raw)
+        if (info.external_attr >> 16) & 0o170000 == 0o120000:
+            raise ApiError(400, "symlinks are not allowed in zip: " + raw)
+        if info.is_dir() or not parts:
+            continue
+        total += info.file_size
+        if total > MAX_UNZIPPED or len(plan) > 5000:
+            raise ApiError(413, "zip expands too large")
+        css = [p.lower() for p in parts[:2]] == ["addons", "counterstrikesharp"]
+        sub = parts[2:] if css else parts
+        top = sub[0].lower() if sub else ""
+        if top in ("plugins", "configs") and len(sub) > 1:
+            root, rel = (PLUGINS_DIR if top == "plugins" else CSS_CFG_DIR), sub[1:]
+        elif css or parts[0].lower() == "addons":
+            skipped.append(raw)
+            continue
+        else:
+            root, rel = PLUGINS_DIR, (parts if len(parts) > 1 else [fallback] + parts)
+        plan.append((info, safe_path(root, "/".join(rel))))
+    if not plan:
+        raise ApiError(400, "zip contains no plugin files")
+    return plan, skipped
+
+
+def install_plugin_zip(blob, name, overwrite):
+    """Extract a plugin zip into plugins/ (and configs/) after validating every entry."""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(blob))
+    except zipfile.BadZipFile:
+        raise ApiError(400, "not a valid zip file") from None
+    with zf:
+        dlls = [os.path.basename(n)[:-4] for n in zf.namelist() if n.lower().endswith(".dll") and "/" not in n.strip("/")]
+        fallback = re.sub(r"[^A-Za-z0-9_.-]", "", name or (dlls[0] if dlls else "")) or "UploadedPlugin"
+        plan, skipped = zip_plan(zf, fallback)
+        conflicts = [dst for _, dst in plan if os.path.exists(dst)]
+        if conflicts and not overwrite:
+            raise ApiError(409, "%d file(s) already exist; tick overwrite to replace" % len(conflicts),
+                           conflicts=conflicts[:20])
+        for info, dst in plan:
+            write_bytes(dst, zf.read(info))
+    return {"written": len(plan), "skipped": skipped[:50], "overwrote": len(conflicts)}
+
+
+# ------------------------------------------------------------------ config files
+def list_text_files(key):
+    """Editable text files under cfg/ or the CSS configs dir."""
+    root = FILE_ROOTS.get(key)
+    if not root:
+        raise ApiError(400, "dir must be one of: " + ", ".join(FILE_ROOTS))
+    out = []
+    for dirpath, dirs, files in os.walk(root):
+        rel_dir = os.path.relpath(dirpath, root)
+        if rel_dir.count(os.sep) >= 4:
+            dirs[:] = []
+        dirs.sort()
+        for fn in sorted(files):
+            if fn.lower().endswith(TEXT_EXT) and len(out) < 1500:
+                rel = os.path.normpath(os.path.join(rel_dir, fn)).replace(os.sep, "/")
+                out.append({"path": key + "/" + rel, "size": os.path.getsize(os.path.join(dirpath, fn))})
+    return {"dir": key, "root": root, "files": out}
+
+
+def resolve_text_file(path):
+    """Map 'cfg/x.cfg' or 'css/...' to a validated real path with a text extension."""
+    key, _, rel = str(path or "").partition("/")
+    if key not in FILE_ROOTS or not rel:
+        raise ApiError(400, "path must start with cfg/ or css/")
+    full = safe_path(FILE_ROOTS[key], rel)
+    if not full.lower().endswith(TEXT_EXT):
+        raise ApiError(400, "only text config files can be edited (%s)" % " ".join(TEXT_EXT))
+    return full
+
+
+def redact(text):
+    """Mask secret-looking values (passwords, tokens, GSLT) before sending to the browser."""
+    return SECRET_RE.sub(lambda m: m.group(1) + ('"%s"' % REDACTED if m.group(3).startswith('"') else REDACTED), text)
+
+
+def restore_secrets(new, old):
+    """Put the original secret values back wherever the client left the redaction marker."""
+    originals = {}
+    for m in SECRET_RE.finditer(old):
+        originals.setdefault(m.group(2).lower(), []).append(m.group(3))
+
+    def put_back(m):
+        if m.group(3).strip('"') != REDACTED:
+            return m.group(0)
+        vals = originals.get(m.group(2).lower())
+        if not vals:
+            raise ApiError(400, "no stored value for redacted key %s; type the real value" % m.group(2))
+        return m.group(1) + vals.pop(0)
+    return SECRET_RE.sub(put_back, new)
+
+
+def read_text(full):
+    """Read a config file (<=256KB, utf-8) with secrets redacted."""
+    if not os.path.isfile(full):
+        raise ApiError(404, "file not found")
+    if os.path.getsize(full) > MAX_TEXT:
+        raise ApiError(413, "file larger than 256KB")
+    with open(full, "rb") as f:
+        try:
+            return redact(f.read().decode("utf-8"))
+        except UnicodeDecodeError:
+            raise ApiError(415, "file is not UTF-8 text") from None
+
+
+def save_text(full, content):
+    """Back up then atomically write a config file; returns backup path."""
+    if not isinstance(content, str) or len(content.encode("utf-8")) > MAX_TEXT:
+        raise ApiError(413, "content must be text up to 256KB")
+    with _files_lock:
+        old = ""
+        if os.path.isfile(full):
+            with open(full, encoding="utf-8", errors="replace") as f:
+                old = f.read()
+        content = restore_secrets(content, old)
+        bak = backup_file(full)
+        write_bytes(full, content.encode("utf-8"))
+    return bak
+
+
+# ------------------------------------------------------------------ routes
+ROUTES = {}
+
+
+def route(method, path, role="viewer"):
+    """Register a handler taking a request namespace and returning a JSON-able dict."""
+    def deco(fn):
+        ROUTES[(method, path)] = (role, fn)
+        return fn
+    return deco
+
+
+def clean_text(value, limit=200):
+    """Strip characters that could break out of an RCON argument."""
+    text = re.sub(r'[;"\x00-\x1f\x7f]', " ", str(value or "")).strip()
+    if not text:
+        raise ApiError(400, "text is required")
+    return text[:limit]
+
+
+def int_arg(value, lo, hi, default):
+    """Clamp an integer argument."""
+    try:
+        return max(lo, min(hi, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+# Read-only endpoints that are a single call.
+SIMPLE_GETS = (
+    ("/api/me", "viewer", lambda req: {"email": req.email, "role": req.role}),
+    ("/api/state", "viewer", lambda req: server_state()),
+    ("/api/maps/installed", "viewer", lambda req: {"dir": MAPS_DIR, "maps": disk_maps(), "extra": load_favs()}),
+    ("/api/modes", "viewer", lambda req: {"modes": cached("modes", 60, list_modes), "current": current_mode()}),
+    ("/api/plugins", "viewer", lambda req: {"plugins": parse_plugins(rcon("css_plugins list"))}),
+    ("/api/plugins/manage", "viewer", lambda req: plugin_entries()),
+    ("/api/metrics", "viewer", lambda req: metrics_report(int_arg(req.q("hours", "24"), 1, 168, 24))),
+    ("/api/bans", "viewer", lambda req: {"bans": list_bans(), "files": [
+        os.path.join(CFG_DIR, "banned_user.cfg"), os.path.join(CFG_DIR, "banned_ip.cfg")]}),
+    ("/api/admins", "admin", lambda req: admins_view()),
+    ("/api/files", "admin", lambda req: list_text_files(req.q("dir", "cfg"))),
+)
+for _path, _role, _fn in SIMPLE_GETS:
+    route("GET", _path, _role)(_fn)
+
+
+@route("GET", "/api/maps")
+def api_maps(req):
+    try:
+        current = server_state().get("map")
+    except RconError:
+        current = None
+    return {"maps": cached("maps", 45, list_maps), "current": current}
+
+
+@route("GET", "/api/moderation")
+def api_moderation(req):
+    return {"blacklist": load_blacklist(), "operator_allowed": sorted(OPERATOR_ALLOWED),
+            "operator_prefixes": list(OPERATOR_PREFIXES), "admin_only": sorted(ADMIN_ONLY)}
+
+
+@route("GET", "/api/audit")
+def api_audit(req):
+    n = int_arg(req.q("n", "60"), 1, 1000, 60)
+    lines = []
+    if os.path.exists(AUDIT_FILE):
+        with open(AUDIT_FILE, encoding="utf-8") as f:
+            lines = f.readlines()[-n:]
+    return {"entries": [json.loads(x) for x in lines if x.strip()]}
+
+
+@route("GET", "/api/file", "admin")
+def api_file(req):
+    path = req.q("path", "")
+    return {"path": path, "content": read_text(resolve_text_file(path)), "redacted_marker": REDACTED}
+
+
+@route("POST", "/api/cmd", "operator")
+def api_cmd(req):
+    cmd = str(req.body.get("cmd") or "").strip()
+    if not cmd or len(cmd) > 500:
+        raise ApiError(400, "bad command")
+    return {"output": run_cmd(req, cmd)}
+
+
+@route("POST", "/api/map", "operator")
+def api_map(req):
+    target = str(req.body.get("map") or "").strip()
+    if target not in set(cached("maps", 45, list_maps)):
+        raise ApiError(400, "unknown map")
+    try:
+        out = rcon("changelevel " + target)
+    except RconError as exc:
+        audit(req.email, "changelevel " + target, False, str(exc))
+        raise
+    audit(req.email, "changelevel " + target, True)
+    _cache.pop("state", None)
+    return {"ok": True, "output": out, "map": target}
+
+
+@route("POST", "/api/mode", "admin")
+def api_mode(req):
+    target = str(req.body.get("mode") or "").strip()
+    if target not in set(cached("modes", 60, list_modes)):
+        raise ApiError(400, "unknown mode")
+    try:
+        out = rcon("exec " + target + ".cfg")
+    except RconError as exc:
+        audit(req.email, "mode " + target, False, str(exc))
+        raise
+    set_mode(target)
+    audit(req.email, "mode " + target, True)
+    return {"ok": True, "output": out, "mode": target}
+
+
+@route("POST", "/api/moderation", "admin")
+def api_moderation_post(req):
+    terms = load_blacklist()
+    add = [str(x).strip().lower() for x in (req.body.get("add") or []) if str(x).strip()]
+    remove = [str(x).strip().lower() for x in (req.body.get("remove") or []) if str(x).strip()]
+    terms += [t for t in dict.fromkeys(add) if t not in terms]
+    terms = [t for t in terms if t not in remove]
+    save_blacklist(terms)
+    audit(req.email, "moderation update", True, "+%d -%d" % (len(add), len(remove)))
+    return {"ok": True, "blacklist": terms}
+
+
+@route("POST", "/api/addmap", "admin")
+def api_addmap(req):
+    raw = str(req.body.get("map") or "").strip()
+    if not raw or len(raw) > 80:
+        raise ApiError(400, "bad map")
+    if raw.isdigit():
+        out = rcon("host_workshop_map " + raw)
+        audit(req.email, "workshop map " + raw, True)
+        return {"ok": True, "workshop": True, "output": out,
+                "note": "Workshop map requested; the server downloads it (needs a Steam Web API key / authkey)."}
+    name = re.sub(r"[^A-Za-z0-9_\-]", "", raw)
+    if not name:
+        raise ApiError(400, "bad map name")
+    extra = load_favs()
+    if name not in extra:
+        with open(FAV_FILE, "w", encoding="utf-8") as f:
+            json.dump(sorted(set(extra + [name])), f, indent=2)
+        _cache.pop("maps", None)
+    audit(req.email, "add map " + name, True)
+    return {"ok": True, "map": name, "note": "added to list; it must exist on disk to load"}
+
+
+@route("POST", "/api/maps/upload", "admin")
+def api_maps_upload(req):
+    fn = os.path.basename(str(req.body.get("filename") or "").replace("\\", "/"))
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_\-.]{0,63}\.(vpk|bsp)", fn, re.I):
+        raise ApiError(400, "filename must be letters/digits/_-. and end in .vpk or .bsp")
+    data = decode_b64(req.body.get("data_b64"), MAX_UPLOAD)
+    magic = {".vpk": b"\x34\x12\xaa\x55", ".bsp": b"VBSP"}[os.path.splitext(fn)[1].lower()]
+    if not data.startswith(magic):
+        raise ApiError(400, "file content does not look like a %s" % os.path.splitext(fn)[1])
+    dst = safe_path(MAPS_DIR, fn)
+    if os.path.exists(dst) and not req.body.get("overwrite"):
+        raise ApiError(409, "%s already exists; tick overwrite to replace it" % fn)
+    write_bytes(dst, data)
+    _cache.pop("maps", None)
+    audit(req.email, "upload map " + fn, True, "%d bytes" % len(data))
+    return {"ok": True, "path": dst, "size": len(data), "map": os.path.splitext(fn)[0]}
+
+
+CONTROL_FIXED = {"warmup_end": "mp_warmup_end", "pause": "mp_pause_match", "unpause": "mp_unpause_match",
+                 "scramble": "mp_scrambleteams", "swap": "mp_swapteams"}
+
+
+@route("POST", "/api/control", "operator")
+def api_control(req):
+    b, action = req.body, str(req.body.get("action") or "")
+    if action in CONTROL_FIXED:
+        return {"ok": True, "output": run_cmd(req, CONTROL_FIXED[action])}
+    if action == "restart":
+        return {"ok": True, "output": run_cmd(req, "mp_restartgame %d" % int_arg(b.get("seconds"), 1, 60, 3))}
+    if action == "say":
+        return {"ok": True, "output": run_cmd(req, "say " + clean_text(b.get("text")))}
+    if action == "kick":
+        target = str(b.get("target") or "").strip()
+        if not (STEAMID_RE.match(target) or USERID_RE.match(target)):
+            raise ApiError(400, "kick target must be a userid or SteamID")
+        reason = clean_text(b.get("reason"), 80) if b.get("reason") else ""
+        return {"ok": True, "output": run_cmd(req, ("kickid %s %s" % (target.lstrip("#"), reason)).strip())}
+    if action in ("ban", "unban"):
+        return ban_change(req, "add" if action == "ban" else "remove", b.get("target"),
+                          int_arg(b.get("minutes"), 0, 525600, 0))
+    raise ApiError(400, "unknown action")
+
+
+@route("POST", "/api/bans", "operator")
+def api_bans_post(req):
+    action = str(req.body.get("action") or "")
+    if action not in ("add", "remove"):
+        raise ApiError(400, "action must be add or remove")
+    return ban_change(req, action, req.body.get("id"), int_arg(req.body.get("minutes"), 0, 525600, 0))
+
+
+@route("POST", "/api/admins", "admin")
+def api_admins_post(req):
+    action = str(req.body.get("action") or "")
+    sid = str(req.body.get("steamid") or "").strip()
+    if action not in ("add", "remove") or not STEAMID64_RE.match(sid):
+        raise ApiError(400, "need action add|remove and a 64-bit SteamID (7656119...)")
+    group = norm_group(req.body.get("group")) if (action == "add" or req.body.get("group")) else None
+    name = str(req.body.get("name") or "").strip()
+    if name and not SAFE_NAME_RE.match(name):
+        raise ApiError(400, "bad display name")
+    with _files_lock:
+        path, existed, data = load_admins()
+        key = change_admin(data, action, sid, group, name)
+        bak = backup_file(path)
+        write_bytes(path, (json.dumps(data, indent=2) + "\n").encode())
+    audit(req.email, "admins %s %s %s" % (action, sid, group or "*"), True, path)
+    view = admins_view()
+    view.update(ok=True, key=key, created=not existed, backup=bak,
+                note="CounterStrikeSharp reads admins on map change; change map or restart to apply.")
+    return view
+
+
+@route("POST", "/api/plugins/action", "admin")
+def api_plugins_action(req):
+    b, action = req.body, str(req.body.get("action") or "")
+    name, out = str(b.get("name") or ""), ""
+    if action == "upload":
+        result = install_plugin_zip(decode_b64(b.get("zip_b64"), MAX_UPLOAD), name, bool(b.get("overwrite")))
+        out = try_rcon("css_plugins list")
+    elif action == "enable":
+        move_plugin(name, True)
+        result, out = {"enabled": name}, try_rcon("css_plugins load " + name)
+    elif action == "disable":
+        out = try_rcon("css_plugins unload " + name) if plugin_path(name, True) else ""
+        move_plugin(name, False)
+        result = {"disabled": name}
+    elif action == "delete":
+        active = plugin_path(name, True)
+        src = active or plugin_path(name, False)
+        if not src:
+            raise ApiError(404, "plugin not found")
+        out = try_rcon("css_plugins unload " + name) if active else ""
+        assert_writable(src)
+        os.makedirs(TRASH_DIR, exist_ok=True)
+        dst = os.path.join(TRASH_DIR, "%s.%d" % (name, int(time.time())))
+        shutil.move(src, dst)
+        result = {"trashed": dst}
+    else:
+        raise ApiError(400, "action must be enable, disable, delete or upload")
+    audit(req.email, "plugin %s %s" % (action, name or "(zip)"), True, json.dumps(result)[:200])
+    return dict(result, ok=True, output=out)
+
+
+@route("POST", "/api/file", "admin")
+def api_file_post(req):
+    path = str(req.body.get("path") or "")
+    bak = save_text(resolve_text_file(path), req.body.get("content"))
+    audit(req.email, "edit file " + path, True, "backup " + (bak or "none (new file)"))
+    return {"ok": True, "path": path, "backup": bak}
+
+
+# ------------------------------------------------------------------ http
+class Handler(BaseHTTPRequestHandler):
+    server_version = "cs2-console/3.0"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, code, body=b"", ctype="application/json", extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def _json(self, code, obj, extra=None):
+        self._send(code, json.dumps(obj).encode(), "application/json", extra)
+
+    def _cookies(self):
+        out = {}
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            if "=" in part:
+                k, v = part.strip().split("=", 1)
+                out[k] = v
+        return out
+
+    def _body(self, path):
+        """Read and parse the JSON body with a size cap (larger for upload endpoints)."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ApiError(400, "bad Content-Length") from None
+        limit = MAX_UPLOAD_BODY if path in ("/api/maps/upload", "/api/plugins/action") else MAX_JSON
+        if length > limit:
+            self.close_connection = True
+            raise ApiError(413, "request body too large")
+        try:
+            payload = json.loads((self.rfile.read(length) if length else b"{}").decode() or "{}")
+        except ValueError:
+            raise ApiError(400, "bad json") from None
+        if not isinstance(payload, dict):
+            raise ApiError(400, "json body must be an object")
+        return payload
+
+    def current_user(self):
+        users = load_users()
+        if TRUST_CF:
+            email = (self.headers.get(CF_EMAIL_HEADER) or "").strip().lower()
+            if email and email in users:
+                return email
+        tok = self._cookies().get("sid")
+        email = read_session(tok) if tok else None
+        return email if email and email in users else None
+
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def _dispatch(self, method):
+        url = urlsplit(self.path)
+        try:
+            self._handle(method, url.path, url.query)
+        except ApiError as exc:
+            if method == "POST":
+                self.close_connection = True  # body may be unread; don't reuse the socket
+            self._json(exc.code, exc.body)
+        except RconError as exc:
+            self._json(502, {"error": str(exc)})
+        except OSError as exc:
+            self._json(500, {"error": "filesystem error: %s" % (exc.strerror or exc.__class__.__name__)})
+        except Exception as exc:  # noqa: BLE001
+            print("internal error on %s %s: %r" % (method, url.path, exc), flush=True)
+            self._json(500, {"error": "internal error"})
+
+    def _handle(self, method, path, query):
+        if method == "GET" and path in ("/", "/index.html"):
+            with open(INDEX_FILE, "rb") as f:
+                return self._send(200, f.read(), "text/html; charset=utf-8")
+        if method == "GET" and path == "/healthz":
+            return self._json(200, {"ok": True, "rcon": RCON.info()})
+        if method == "POST" and path in ("/login", "/logout"):
+            return self._login(path)
+        email = self.current_user()
+        if not email:
+            raise ApiError(401, "unauthorized")
+        entry = ROUTES.get((method, path))
+        if not entry:
+            raise ApiError(404, "not found")
+        role = load_users().get(email, {}).get("role", "viewer")
+        if method == "POST" and role not in ("admin", "operator"):
+            raise ApiError(403, "read-only account")
+        if ROLE_RANK.get(role, 0) < ROLE_RANK[entry[0]]:
+            raise ApiError(403, "%s only" % ("owner" if entry[0] == "admin" else entry[0]))
+        qs = parse_qs(query)
+        req = SimpleNamespace(email=email, role=role, body=self._body(path) if method == "POST" else {},
+                              q=lambda k, d=None: (qs.get(k) or [d])[0])
+        return self._json(200, entry[1](req))
+
+    def _login(self, path):
+        if path == "/logout":
+            return self._json(200, {"ok": True}, {"Set-Cookie": "sid=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/"})
+        payload = self._body(path)
+        email = str(payload.get("email") or "").strip().lower()
+        u = load_users().get(email)
+        if not u or not check_pw(str(payload.get("password") or ""), u.get("pw", "")):
+            time.sleep(0.35)
+            raise ApiError(401, "invalid credentials")
+        return self._json(200, {"ok": True, "email": email},
+                          {"Set-Cookie": "sid=%s; HttpOnly; SameSite=Lax; Max-Age=%d; Path=/" % (make_session(email), SESSION_TTL)})
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+if __name__ == "__main__":
+    bootstrap()
+    threading.Thread(target=metrics_loop, name="metrics", daemon=True).start()
+    print("cs2-console on %s:%d -> rcon %s:%d, csgo %s" % (BIND, PORT, RCON_HOST, RCON_PORT, CSGO_DIR), flush=True)
+    Server((BIND, PORT), Handler).serve_forever()

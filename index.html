@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CS2 Console</title>
+<style>
+:root{color-scheme:dark;--bg:#0a0d12;--bg2:#0f141b;--card:#121923;--card2:#161f2b;--line:#222d3b;--line2:#2c3a4c;--tx:#d3dbe5;--tx2:#8d9aab;--tx3:#5f6c7c;
+  --acc:#4c8dff;--acc2:#2f6fe0;--ok:#3fcf7f;--warn:#e9b44c;--bad:#ff6b6b;--r:12px;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:radial-gradient(1200px 600px at 10% -10%,#16233a 0,transparent 60%),var(--bg);color:var(--tx);min-height:100vh}
+header{position:sticky;top:0;z-index:20;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 18px;background:rgba(12,16,22,.86);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.logo{display:flex;align-items:center;gap:8px;font-weight:700;letter-spacing:.3px;margin-right:6px}
+.logo svg{width:22px;height:22px;color:var(--acc)}
+.pill{font-size:12px;padding:4px 10px;border-radius:999px;background:var(--card2);border:1px solid var(--line2);color:var(--tx2);white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis}
+.pill b{color:var(--tx);font-weight:600}
+.pill.ok{color:var(--ok);border-color:#3fcf7f55;background:#0f2a1c}.pill.bad{color:var(--bad);border-color:#ff6b6b55;background:#2c1414}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:6px;vertical-align:1px}
+.spacer{flex:1}
+nav{display:flex;gap:4px;padding:8px 18px 0;overflow-x:auto;border-bottom:1px solid var(--line);background:var(--bg2)}
+nav button{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--tx2);padding:9px 12px;font-weight:500;white-space:nowrap}
+nav button:hover{color:var(--tx);background:none}nav button.on{color:var(--tx);border-bottom-color:var(--acc)}
+main{padding:16px 18px 40px;max-width:1500px;margin:0 auto}
+.tab{display:none}.tab.on{display:block}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(12,1fr)}
+.s12{grid-column:span 12}.s8{grid-column:span 8}.s6{grid-column:span 6}.s4{grid-column:span 4}.s3{grid-column:span 3}
+@media(max-width:1100px){.s8,.s6,.s4{grid-column:span 12}.s3{grid-column:span 6}}
+@media(max-width:600px){.s3{grid-column:span 12}}
+.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;min-width:0}
+.card h2{font-size:12px;margin:0 0 10px;color:var(--tx2);letter-spacing:1px;text-transform:uppercase;display:flex;align-items:center;gap:8px}
+.card h3{font-size:13px;margin:14px 0 6px;color:var(--tx)}
+.help{font-size:12.5px;color:var(--tx2);margin:4px 0 10px}.help code,code{font-family:var(--mono);font-size:12px;background:#0b1017;padding:1px 5px;border-radius:5px;border:1px solid var(--line)}
+.stat .v{font-size:22px;font-weight:650;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.stat .k{font-size:12px;color:var(--tx2)}
+button{font:inherit;font-size:13px;background:var(--acc2);color:#fff;border:1px solid var(--acc);border-radius:8px;padding:7px 12px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:background .15s}
+button:hover{background:var(--acc)}button.ghost{background:var(--card2);border-color:var(--line2);color:var(--tx)}button.ghost:hover{background:#1d2836}
+button.danger{background:#6d2424;border-color:#a33}button.danger:hover{background:#8a2c2c}
+button.sm{padding:4px 9px;font-size:12px}button:disabled{opacity:.5;cursor:wait}
+button.busy::before{content:"";width:11px;height:11px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+input,select,textarea{font:inherit;font-size:13px;background:#0b1017;color:var(--tx);border:1px solid var(--line2);border-radius:8px;padding:7px 10px;width:100%;min-width:0}
+input:focus,select:focus,textarea:focus{outline:2px solid #4c8dff55;border-color:var(--acc)}
+input[type=checkbox]{width:auto}
+textarea{font-family:var(--mono);font-size:12.5px;line-height:1.5;resize:vertical;tab-size:4}
+label.f{display:block;font-size:12px;color:var(--tx2);margin:8px 0 4px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row>input,.row>select{flex:1}
+.btns{display:flex;flex-wrap:wrap;gap:6px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;font-weight:500;color:var(--tx2);font-size:11.5px;text-transform:uppercase;letter-spacing:.6px;padding:6px 8px;border-bottom:1px solid var(--line)}
+td{padding:7px 8px;border-bottom:1px solid #1a2330;vertical-align:middle}tr:hover td{background:#ffffff05}
+td.m,.m{font-family:var(--mono);font-size:12px}
+.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:999px;border:1px solid var(--line2);color:var(--tx2);margin:1px 2px}
+.tag.ok{color:var(--ok);border-color:#3fcf7f66}.tag.bad{color:var(--bad);border-color:#ff6b6b66}.tag.warn{color:var(--warn);border-color:#e9b44c66}
+pre.out{font-family:var(--mono);font-size:12px;background:#0b1017;border:1px solid var(--line);border-radius:8px;padding:8px 10px;max-height:180px;overflow:auto;white-space:pre-wrap;margin:10px 0 0;color:var(--tx2)}
+pre.out:empty{display:none}
+#log{height:calc(100vh - 290px);min-height:300px;overflow:auto;font-family:var(--mono);font-size:12.5px;line-height:1.55;white-space:pre-wrap;background:#080b10;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+#log .cmd{color:#7fb0ff}#log .err{color:var(--bad)}#log .dim{color:var(--tx3)}
+.kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line2);border-bottom-width:2px;border-radius:5px;padding:0 5px;color:var(--tx2)}
+.chart{position:relative}.chart svg{display:block;width:100%;height:150px}
+.chart .tip{position:absolute;top:0;pointer-events:none;font-size:11.5px;background:#000c;border:1px solid var(--line2);border-radius:6px;padding:2px 7px;white-space:nowrap;display:none}
+.axis{display:flex;justify-content:space-between;font-size:11px;color:var(--tx3);margin-top:3px}
+.steps{display:grid;gap:12px;grid-template-columns:repeat(3,1fr)}@media(max-width:1100px){.steps{grid-template-columns:1fr}}
+.step{border:1px solid var(--line);border-radius:10px;padding:12px;background:#0d131b}
+.step .n{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--acc2);font-size:12px;font-weight:700;margin-right:6px}
+.files{max-height:calc(100vh - 300px);overflow:auto;border:1px solid var(--line);border-radius:8px}
+.files div{padding:5px 9px;font-family:var(--mono);font-size:12px;cursor:pointer;border-bottom:1px solid #18202b;display:flex;justify-content:space-between;gap:8px}
+.files div:hover{background:#ffffff08}.files div.on{background:#4c8dff22;color:#fff}
+#editor{height:calc(100vh - 330px);min-height:320px}
+.empty{color:var(--tx3);font-size:13px;padding:10px 0}
+.scroll{max-height:460px;overflow:auto}
+#toasts{position:fixed;right:16px;bottom:16px;display:flex;flex-direction:column;gap:8px;z-index:50}
+.toast{min-width:240px;max-width:420px;padding:10px 14px;border-radius:10px;background:#16202d;border:1px solid var(--line2);border-left:4px solid var(--ok);box-shadow:0 8px 30px #0008;font-size:13px;animation:in .2s}
+.toast.bad{border-left-color:var(--bad)}@keyframes in{from{transform:translateY(8px);opacity:0}}
+#modal{position:fixed;inset:0;background:#0009;display:grid;place-items:center;z-index:40}
+#modal .card{width:min(440px,92vw)}
+#login{max-width:360px;margin:12vh auto}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>CS2 Console</div>
+  <span class="pill" id="pLive"><span class="dot"></span><span>connecting</span></span>
+  <span class="pill" id="pHost">server <b>-</b></span>
+  <span class="pill" id="pMap">map <b>-</b></span>
+  <span class="pill" id="pPlayers">players <b>-</b></span>
+  <span class="pill" id="pMode">mode <b>-</b></span>
+  <span class="spacer"></span>
+  <span class="pill" id="whoami"></span>
+  <button class="ghost sm hidden" id="btnLogout">Log out</button>
+</header>
+<nav id="nav" class="hidden"></nav>
+
+<section id="login" class="card hidden">
+  <h2>Sign in</h2>
+  <form id="loginForm">
+    <label class="f" for="email">Email</label><input id="email" type="email" autocomplete="username" required>
+    <label class="f" for="password">Password</label><input id="password" type="password" autocomplete="current-password" required>
+    <div style="margin-top:12px"><button id="btnLogin" style="width:100%;justify-content:center">Sign in</button></div>
+  </form>
+</section>
+
+<main id="main" class="hidden">
+<section class="tab" data-tab="Dashboard"><div class="grid">
+  <div class="card s3 stat"><div class="k">Server</div><div class="v" id="dHost">-</div><div class="k" id="dIp"></div></div>
+  <div class="card s3 stat"><div class="k">Map</div><div class="v" id="dMap">-</div><div class="k" id="dMode"></div></div>
+  <div class="card s3 stat"><div class="k">Players online</div><div class="v" id="dPlayers">-</div><div class="k" id="dBots"></div></div>
+  <div class="card s3 stat"><div class="k">Reachable (window)</div><div class="v" id="dUptime">-</div><div class="k" id="dPeak"></div></div>
+  <div class="card s8">
+    <h2>Players over time <span class="spacer"></span><select id="mRange" style="width:auto"><option value="6">6 h</option><option value="24" selected>24 h</option><option value="72">3 days</option><option value="168">7 days</option></select></h2>
+    <div class="chart" id="cPlayers"></div>
+    <div class="help">Sampled every 60 s by the backend. Red ticks under the chart are samples where the server did not answer RCON.</div>
+    <h2 style="margin-top:14px">Total player time online (cumulative hours)</h2>
+    <div class="chart" id="cHours"></div>
+  </div>
+  <div class="card s4" data-role="operator">
+    <h2>Server control</h2>
+    <div class="help">Each action asks for confirmation and runs as an RCON command under your role's rules.</div>
+    <label class="f">Restart the match (<code>mp_restartgame</code>)</label>
+    <div class="row"><input id="rsSecs" type="number" min="1" max="60" value="3" style="max-width:90px" title="seconds"><button class="danger" id="btnRestart">Restart round</button></div>
+    <label class="f">Match flow</label>
+    <div class="btns" id="ctlFixed"></div>
+    <label class="f">Broadcast to all players (<code>say</code>)</label>
+    <form class="row" id="sayForm"><input id="sayText" maxlength="200" placeholder="Message shown in chat"><button>Send</button></form>
+    <label class="f">Kick / ban / unban by userid or SteamID</label>
+    <div class="row"><input id="ctlTarget" placeholder="#12, STEAM_1:0:123 or 7656119..."><input id="ctlMinutes" type="number" min="0" value="0" style="max-width:80px" title="ban minutes (0 = permanent)"></div>
+    <div class="btns" style="margin-top:6px"><button class="ghost" data-act="kick">Kick</button><button class="danger" data-act="ban">Ban</button><button class="ghost" data-act="unban">Unban</button></div>
+    <pre class="out" id="ctlOut"></pre>
+  </div>
+  <div class="card s12" data-role="admin"><h2>Game mode</h2><div class="help">Runs <code>exec &lt;mode&gt;.cfg</code>. Modes are cfg files that have a matching <code>&lt;mode&gt;_settings.cfg</code>.</div><div class="btns" id="modes"></div></div>
+</div></section>
+
+<section class="tab" data-tab="Console"><div class="card">
+  <h2>RCON console <span class="spacer"></span><span class="help" style="margin:0;text-transform:none;letter-spacing:0">press <span class="kbd">/</span> to focus · <span class="kbd">↑</span> history</span><button class="ghost sm" id="btnClear">Clear</button></h2>
+  <div class="btns" style="margin-bottom:8px" id="quick"></div>
+  <div id="log"></div>
+  <form class="row" id="cmdForm" style="margin-top:8px"><input id="cmd" autocomplete="off" spellcheck="false" placeholder="rcon command, e.g. status"><button>Send</button></form>
+  <div class="help" id="cmdHelp"></div>
+</div></section>
+
+<section class="tab" data-tab="Players"><div class="card">
+  <h2>Connected players <span class="tag" id="pc">0</span></h2>
+  <div class="help">Kick removes the player now. Ban runs <code>banid</code> and saves it with <code>writeid</code>. Use 0 minutes for a permanent ban.</div>
+  <div class="scroll"><table><thead><tr><th>#</th><th>Name</th><th>SteamID</th><th>Ping</th><th>Loss</th><th>State</th><th>Time</th><th></th></tr></thead><tbody id="players"></tbody></table></div>
+</div></section>
+
+<section class="tab" data-tab="Maps"><div class="grid">
+  <div class="card s4">
+    <h2>Change map</h2>
+    <div class="help">Lists maps the server reports (<code>maps *</code>), map files on disk, and names you added.</div>
+    <select id="mapSel" size="12" style="height:auto"></select>
+    <div class="row" style="margin-top:8px"><input id="mapFilter" placeholder="Filter maps"><button id="btnMap" data-role="operator">Change map</button></div>
+  </div>
+  <div class="card s8" data-role="admin">
+    <h2>Add a map: three ways</h2>
+    <div class="steps">
+      <div class="step"><span class="n">a</span><b>Already on the server</b>
+        <div class="help">Map files in <code>csgo/maps</code> appear below and in the change list automatically. If the server knows a map that isn't listed, add its name here.</div>
+        <div class="row"><input id="newMap" placeholder="e.g. de_cache"><button class="ghost" id="btnAddMap">Add name</button></div></div>
+      <div class="step"><span class="n">b</span><b>Steam Workshop ID</b>
+        <div class="help">Runs <code>host_workshop_map &lt;id&gt;</code>. The server downloads the map and switches to it right away. Needs a Steam Web API key (<code>-authkey</code> on the server launch line) for workshop downloads.</div>
+        <div class="row"><input id="wsId" inputmode="numeric" placeholder="e.g. 3070290240"><button id="btnWs">Load workshop map</button></div></div>
+      <div class="step"><span class="n">c</span><b>Upload a map file</b>
+        <div class="help">A <code>.vpk</code> (CS2) or <code>.bsp</code> file, up to 64 MB. It's saved to <code>csgo/maps/</code> with a cleaned-up name. Then pick it under "Change map".</div>
+        <input type="file" id="mapFile" accept=".vpk,.bsp"><label class="help"><input type="checkbox" id="mapOverwrite"> overwrite if it exists</label>
+        <button id="btnUpMap">Upload</button></div>
+    </div>
+    <pre class="out" id="mapOut"></pre>
+    <h3>Map files on disk</h3>
+    <div class="scroll"><table><thead><tr><th>File</th><th>Size</th><th>Modified</th><th></th></tr></thead><tbody id="installed"></tbody></table></div>
+  </div>
+</div></section>
+
+<section class="tab" data-tab="Mods / Plugins"><div class="grid">
+  <div class="card s8">
+    <h2>CounterStrikeSharp plugins <span class="spacer"></span><button class="ghost sm" id="btnPlugReload">Refresh</button></h2>
+    <div class="help">Folders and .dll files in <code id="plugDir">plugins/</code>. Disable unloads the plugin (<code>css_plugins unload</code>) and moves it to <code>plugins/disabled/</code>, which CSS ignores. Delete moves it to a trash folder in the app's data directory, so it can be recovered.</div>
+    <div class="scroll"><table><thead><tr><th>Plugin</th><th>Type</th><th>Size</th><th>State</th><th>Loaded as</th><th></th></tr></thead><tbody id="plugins"></tbody></table></div>
+  </div>
+  <div class="card s4" data-role="admin">
+    <h2>Install plugin (.zip)</h2>
+    <div class="help">Use the release zip. Both layouts work: <code>addons/counterstrikesharp/plugins/…</code> (configs included) or <code>PluginName/PluginName.dll</code>. Entries that would escape the plugin folders are rejected. Max 64 MB.</div>
+    <input type="file" id="zipFile" accept=".zip">
+    <label class="f">Folder name (only used when the dll sits at the zip root)</label><input id="zipName" placeholder="optional">
+    <label class="help"><input type="checkbox" id="zipOverwrite"> overwrite existing files (update)</label>
+    <div><button id="btnZip">Upload &amp; install</button></div>
+    <pre class="out" id="zipOut"></pre>
+  </div>
+</div></section>
+
+<section class="tab" data-tab="Config"><div class="grid">
+  <div class="card s4">
+    <h2>Files</h2>
+    <div class="row"><select id="fDir" style="max-width:150px"><option value="cfg">csgo/cfg</option><option value="css">CSS configs</option></select><input id="fFilter" placeholder="Filter"></div>
+    <div class="files" id="fList" style="margin-top:8px"></div>
+  </div>
+  <div class="card s8">
+    <h2>Editor <span class="spacer"></span><button id="btnSave">Save <span class="kbd">Ctrl+S</span></button></h2>
+    <div class="row"><input id="fPath" class="m" placeholder="cfg/server.cfg (type a new path to create a file)"><button class="ghost" id="btnOpen">Open</button></div>
+    <div class="help">Text files up to 256 KB. The previous version is backed up to <code>DATA_DIR/config-backups/</code> before each save. Passwords and tokens show as <code>__REDACTED__</code>. Leave that marker alone to keep the stored value, or type a new value to replace it. Most cfg changes apply after <code>exec</code> or a map change.</div>
+    <textarea id="editor" spellcheck="false" placeholder="Pick a file on the left"></textarea>
+  </div>
+</div></section>
+
+<section class="tab" data-tab="Admins & Bans"><div class="grid">
+  <div class="card s6" data-role="admin">
+    <h2>Admins (CounterStrikeSharp)</h2>
+    <div class="help" id="admPath"></div>
+    <div class="scroll"><table><thead><tr><th>Name</th><th>SteamID64</th><th>Groups / flags</th><th></th></tr></thead><tbody id="admins"></tbody></table></div>
+    <h3>Add admin or grant group</h3>
+    <div class="row"><input id="admSid" placeholder="SteamID64 (7656119…)"><input id="admGroup" list="grpList" placeholder="#css/admin or @css/root"><input id="admName" placeholder="name (optional)"><button id="btnAdmAdd">Add</button></div>
+    <datalist id="grpList"><option value="@css/root"><option value="@css/generic"><option value="@css/kick"><option value="@css/ban"><option value="@css/changemap"><option value="@css/chat"><option value="@css/slay"><option value="#css/admin"></datalist>
+    <div class="help"><code>#name</code> is a group (defined in <code>admin_groups.json</code>). <code>@css/…</code> is a flag. Admins reload on map change.</div>
+    <div id="smBox"></div>
+  </div>
+  <div class="card s6">
+    <h2>Bans</h2>
+    <div class="help">Read from <code>cfg/banned_user.cfg</code> and <code>cfg/banned_ip.cfg</code>. Adding runs <code>banid</code>/<code>addip</code>, removing runs <code>removeid</code>/<code>removeip</code>, then each saves with <code>writeid</code>/<code>writeip</code>.</div>
+    <div class="scroll"><table><thead><tr><th>Type</th><th>ID</th><th>Minutes</th><th></th></tr></thead><tbody id="bans"></tbody></table></div>
+    <h3 data-role="operator">Add ban</h3>
+    <div class="row" data-role="operator"><input id="banId" placeholder="SteamID or IP"><input id="banMin" type="number" min="0" value="0" style="max-width:90px" title="minutes, 0 = permanent"><button class="danger" id="btnBan">Ban</button></div>
+    <pre class="out" id="banOut"></pre>
+  </div>
+  <div class="card s12" data-role="admin">
+    <h2>Blocked words</h2>
+    <div class="help">One term per line. Short terms (under 7 letters) match whole words, including leetspeak. Longer terms, or terms with punctuation, match anywhere. This applies to every console command and broadcast, including the owner's.</div>
+    <textarea id="blk" rows="8" spellcheck="false"></textarea>
+    <div style="margin-top:8px"><button id="btnBlk">Save word list</button></div>
+  </div>
+</div></section>
+
+<section class="tab" data-tab="Audit"><div class="card">
+  <h2>Audit log <span class="spacer"></span><input id="auFilter" placeholder="Filter" style="width:200px"><button class="ghost sm" id="btnAudit">Refresh</button></h2>
+  <div class="scroll" style="max-height:none"><table><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Result</th><th>Detail</th></tr></thead><tbody id="audit"></tbody></table></div>
+</div></section>
+</main>
+<div id="toasts"></div>
+
+<script>
+'use strict';
+var TABS=['Dashboard','Console','Players','Maps','Mods / Plugins','Config','Admins & Bans','Audit'];
+var S={me:null,tab:'Dashboard',timers:[],hist:[],hi:0,maps:[],file:null,blk:[],audit:[]};
+function $(i){return document.getElementById(i)}
+function h(tag,attrs,kids){var e=document.createElement(tag);for(var k in attrs||{}){if(k==='text')e.textContent=attrs[k];else if(k.slice(0,2)==='on')e[k]=attrs[k];else e.setAttribute(k,attrs[k])}
+  (kids||[]).forEach(function(c){if(c!=null)e.appendChild(typeof c==='string'?document.createTextNode(c):c)});return e}
+function fill(id,nodes){var b=$(id);b.textContent='';nodes.forEach(function(n){b.appendChild(n)})}
+function setText(id,t){var e=$(id);t=t==null?'':String(t);if(e.textContent!==t)e.textContent=t}
+function api(p,body){var o={credentials:'same-origin',headers:{'Content-Type':'application/json'}};if(body!==undefined){o.method='POST';o.body=JSON.stringify(body)}
+  return fetch(p,o).then(function(r){return r.json().catch(function(){return{}}).then(function(b){if(r.status===401&&S.me&&p!=='/api/me')showLogin();if(!r.ok)throw new Error(b.error||('HTTP '+r.status));return b})})}
+function toast(msg,bad){var t=h('div',{class:'toast'+(bad?' bad':''),text:msg});$('toasts').appendChild(t);setTimeout(function(){t.remove()},bad?6000:3500)}
+function busy(btn,p){btn.disabled=true;btn.classList.add('busy');return p.finally(function(){btn.disabled=false;btn.classList.remove('busy')})}
+function ask(title,text,o){o=o||{};return new Promise(function(res){var inp=o.input?h('input',{type:o.input.type||'text',value:o.input.value||''}):null;
+  var close=function(v){m.remove();res(v)};var ok=h('button',{class:o.danger?'danger':'',text:o.ok||'Confirm',onclick:function(){close(inp?inp.value:true)}});
+  var m=h('div',{id:'modal',onclick:function(e){if(e.target===m)close(null)}},[h('div',{class:'card'},[h('h2',{text:title}),h('div',{class:'help',text:text}),
+    inp?h('label',{class:'f',text:o.input.label}):null,inp,h('div',{class:'btns',style:'margin-top:12px;justify-content:flex-end'},[h('button',{class:'ghost',text:'Cancel',onclick:function(){close(null)}}),ok])])]);
+  m.onkeydown=function(e){if(e.key==='Escape')close(null);if(e.key==='Enter'&&inp&&e.target===inp)ok.click()};document.body.appendChild(m);(inp||ok).focus()})}
+function act(btn,p,outId,msg){return busy(btn,p.then(function(r){if(outId)$(outId).textContent=(r.output||r.note||'').trim()||'done';toast(msg||'Done');return r})
+  .catch(function(e){if(outId)$(outId).textContent='Error: '+e.message;toast(e.message,true);throw e})).catch(function(){})}
+function bytes(n){return n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(0)+' KB':n+' B'}
+function when(ts){return new Date(ts*1000).toLocaleString()}
+function can(r){var rank={viewer:0,operator:1,admin:2};return S.me&&rank[S.me.role]>=rank[r]}
+function readB64(file){return new Promise(function(res,rej){var fr=new FileReader();fr.onload=function(){res(String(fr.result).split(',')[1]||'')};fr.onerror=function(){rej(new Error('could not read file'))};fr.readAsDataURL(file)})}
+
+/* ---------- shell ---------- */
+function showLogin(){S.me=null;S.timers.forEach(clearInterval);S.timers=[];['main','nav','btnLogout'].forEach(function(i){$(i).classList.add('hidden')});$('login').classList.remove('hidden');setText('whoami','')}
+function showMain(me){S.me=me;$('login').classList.add('hidden');['main','nav','btnLogout'].forEach(function(i){$(i).classList.remove('hidden')});setText('whoami',me.email+' · '+me.role);
+  document.querySelectorAll('[data-role]').forEach(function(e){e.classList.toggle('hidden',!can(e.getAttribute('data-role')))});
+  fill('nav',TABS.map(function(t){return h('button',{text:t,'data-t':t,onclick:function(){show(t)}})}));
+  show(location.hash?decodeURIComponent(location.hash.slice(1)):'Dashboard');tick();loadMetrics();
+  S.timers=[setInterval(function(){if(!document.hidden)tick()},3000),setInterval(function(){if(!document.hidden&&S.tab==='Dashboard')loadMetrics()},30000)]}
+function show(t){if(TABS.indexOf(t)<0)t='Dashboard';S.tab=t;history.replaceState(null,'','#'+encodeURIComponent(t));
+  document.querySelectorAll('nav button').forEach(function(b){b.classList.toggle('on',b.getAttribute('data-t')===t)});
+  document.querySelectorAll('.tab').forEach(function(s){s.classList.toggle('on',s.getAttribute('data-tab')===t)});
+  ({Dashboard:function(){loadModes();loadMetrics()},Maps:loadMaps,'Mods / Plugins':loadPlugins,Config:loadFiles,'Admins & Bans':loadAdminsBans,Audit:loadAudit,Console:function(){$('cmd').focus()}}[t]||function(){})()}
+function pill(id,label,val){var e=$(id);e.textContent='';e.appendChild(document.createTextNode(label+' '));e.appendChild(h('b',{text:val==null?'-':val}))}
+function tick(){api('/api/state').then(function(s){var n=s.humans!=null?s.humans:(s.players||[]).length;
+  $('pLive').className='pill ok';setText('pLive','● live');pill('pHost','server',s.hostname);pill('pMap','map',s.map);pill('pPlayers','players',n+(s.max_players?'/'+s.max_players:''));pill('pMode','mode',s.mode);
+  setText('dHost',s.hostname||'-');setText('dIp',s.ip||'');setText('dMap',s.map||'-');setText('dMode','mode: '+(s.mode||'none')+' · '+s.maps+' maps');
+  setText('dPlayers',n+(s.max_players?' / '+s.max_players:''));setText('dBots',(s.bots||0)+' bots');renderPlayers(s.players||[])})
+  .catch(function(e){$('pLive').className='pill bad';setText('pLive','● '+(e.message||'offline'))})}
+
+/* ---------- dashboard ---------- */
+var FIXED=[['warmup_end','End warmup'],['pause','Pause'],['unpause','Unpause'],['scramble','Scramble teams'],['swap','Swap teams']];
+function control(btn,body,label){return ask(label+'?','This runs on the live server right away.',{danger:/ban|kick|restart/.test(body.action),ok:label})
+  .then(function(ok){if(ok)return act(btn,api('/api/control',body),'ctlOut',label+' sent')})}
+function loadModes(){if(!can('admin'))return;api('/api/modes').then(function(r){fill('modes',r.modes.length?r.modes.map(function(m){
+  return h('button',{class:m===r.current?'':'ghost',text:m,onclick:function(){var b=this;ask('Switch mode to '+m+'?','Runs exec '+m+'.cfg on the live server.').then(function(ok){
+    if(ok)act(b,api('/api/mode',{mode:m}),null,'Mode → '+m).then(loadModes)})}})}):[h('div',{class:'empty',text:'No modes found in csgo/cfg'})])}).catch(function(){})}
+function chart(id,pts,o){var W=600,H=150,box=$(id),t0=o.t0,t1=o.t1,max=Math.max(o.max||1,1);function X(t){return (t-t0)/(t1-t0)*W}function Y(v){return H-14-v/max*(H-24)}
+  var segs=[],cur=[];pts.forEach(function(p,i){var gap=i&&p.ts-pts[i-1].ts>o.gap;if((!p.up&&o.gaps)||gap){if(cur.length)segs.push(cur);cur=[]}if(p.up||!o.gaps)cur.push(p)});if(cur.length)segs.push(cur);
+  var d='',a='';segs.forEach(function(s){var l=s.map(function(p,i){return(i?'L':'M')+X(p.ts).toFixed(1)+' '+Y(p.v).toFixed(1)}).join('');d+=l;a+=l+'L'+X(s[s.length-1].ts).toFixed(1)+' '+(H-14)+'L'+X(s[0].ts).toFixed(1)+' '+(H-14)+'Z'});
+  var grid=[0,.5,1].map(function(f){var y=Y(max*f).toFixed(1);return '<line x1="0" x2="'+W+'" y1="'+y+'" y2="'+y+'" stroke="#223" stroke-dasharray="3 4"/><text x="4" y="'+(y-3)+'" fill="#5f6c7c" font-size="10">'+(Math.round(max*f*10)/10)+'</text>'}).join('');
+  var down=o.gaps?pts.filter(function(p){return!p.up}).map(function(p){return '<rect x="'+X(p.ts).toFixed(1)+'" y="'+(H-8)+'" width="2" height="8" fill="#ff6b6b"/>'}).join(''):'';
+  box.innerHTML='<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none"><defs><linearGradient id="g'+id+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="'+o.color+'" stop-opacity=".45"/><stop offset="1" stop-color="'+o.color+'" stop-opacity="0"/></linearGradient></defs>'+grid+
+    '<path d="'+a+'" fill="url(#g'+id+')"/><path d="'+d+'" fill="none" stroke="'+o.color+'" stroke-width="1.8" vector-effect="non-scaling-stroke"/>'+down+'</svg><div class="tip"></div><div class="axis"><span>'+new Date(t0*1000).toLocaleString()+'</span><span>now</span></div>'+(pts.length?'':'<div class="empty">No samples yet. The first one is taken about a minute after the app starts.</div>');
+  var tip=box.querySelector('.tip');box.onmousemove=function(e){var r=box.getBoundingClientRect(),t=t0+(e.clientX-r.left)/r.width*(t1-t0),best=null;
+    pts.forEach(function(p){if(!best||Math.abs(p.ts-t)<Math.abs(best.ts-t))best=p});if(!best)return;tip.style.display='block';tip.style.left=Math.min(e.clientX-r.left+8,r.width-160)+'px';tip.textContent=new Date(best.ts*1000).toLocaleTimeString()+' · '+o.fmt(best)};
+  box.onmouseleave=function(){tip.style.display='none'}}
+function loadMetrics(){var hrs=+$('mRange').value;api('/api/metrics?hours='+hrs).then(function(r){var s=r.series,now=Date.now()/1000,t0=now-hrs*3600,acc=0,sm=r.summary;
+  chart('cPlayers',s.map(function(p){return{ts:p.ts,v:p.players||0,up:p.up,map:p.map}}),{t0:t0,t1:now,max:Math.max.apply(null,[4].concat(s.map(function(p){return p.max_players||p.players||0}))),color:'#4c8dff',gaps:true,gap:r.interval*3,fmt:function(p){return p.up?p.v+' players · '+(p.map||'?'):'unreachable'}});
+  chart('cHours',s.map(function(p){acc+=(p.up?p.players||0:0)*r.interval/3600;return{ts:p.ts,v:acc,up:true}}),{t0:t0,t1:now,max:acc,color:'#3fcf7f',gap:1e12,fmt:function(p){return p.v.toFixed(2)+' player-hours'}});
+  setText('dUptime',sm.uptime_pct==null?'-':sm.uptime_pct+'%');setText('dPeak','peak '+sm.peak+' · '+sm.player_hours+' player-hours')}).catch(function(){})}
+
+/* ---------- console ---------- */
+function logLine(t,c){var l=$('log');l.appendChild(h('div',{class:c||'',text:t}));while(l.childNodes.length>800)l.removeChild(l.firstChild);l.scrollTop=l.scrollHeight}
+function run(cmd){if(!cmd)return;S.hist.push(cmd);S.hi=S.hist.length;logLine('> '+cmd,'cmd');return api('/api/cmd',{cmd:cmd}).then(function(r){logLine(r.output||'(no output)')}).catch(function(e){logLine('! '+e.message,'err');toast(e.message,true)})}
+
+/* ---------- players ---------- */
+function renderPlayers(ps){setText('pc',ps.length);var key=JSON.stringify(ps);if(key===S.pkey)return;S.pkey=key;
+  fill('players',ps.length?ps.map(function(p){var id=/^(STEAM_|\[U:|7656)/.test(p.steamid)?p.steamid:'#'+p.slot;
+    return h('tr',{},[h('td',{class:'m',text:p.slot}),h('td',{text:p.name}),h('td',{class:'m',text:p.steamid}),h('td',{text:p.ping}),h('td',{text:p.loss}),h('td',{text:p.state}),h('td',{text:p.connected}),
+      h('td',{},can('operator')?[h('div',{class:'btns'},[h('button',{class:'ghost sm',text:'Kick',onclick:function(){var b=this;ask('Kick '+p.name+'?','They can rejoin unless banned.',{danger:true,input:{label:'Reason (optional)'},ok:'Kick'}).then(function(v){if(v!==null)act(b,api('/api/control',{action:'kick',target:id,reason:v}),null,'Kicked '+p.name)})}}),
+        h('button',{class:'danger sm',text:'Ban',onclick:function(){var b=this;ask('Ban '+p.name+'?','Ban length in minutes. 0 = permanent.',{danger:true,input:{label:'Minutes',type:'number',value:'0'},ok:'Ban'}).then(function(v){if(v!==null)act(b,api('/api/control',{action:'ban',target:p.steamid,minutes:+v||0}),null,'Banned '+p.name)})}})])]:[])])})
+    :[h('tr',{},[h('td',{colspan:8,class:'empty',text:'Nobody connected'})])])}
+
+/* ---------- maps ---------- */
+function renderMapSel(){var f=$('mapFilter').value.toLowerCase();fill('mapSel',S.maps.filter(function(m){return m.toLowerCase().indexOf(f)>=0}).map(function(m){var o=h('option',{value:m,text:m+(m===S.curMap?'  (current)':'')});if(m===S.curMap)o.selected=true;return o}))}
+function loadMaps(){api('/api/maps').then(function(r){S.maps=r.maps;S.curMap=r.current;renderMapSel()}).catch(function(e){toast(e.message,true)});
+  if(can('admin'))api('/api/maps/installed').then(function(r){fill('installed',r.maps.length?r.maps.map(function(m){return h('tr',{},[h('td',{class:'m',text:m.file}),h('td',{text:bytes(m.size)}),h('td',{text:when(m.mtime)}),
+    h('td',{},[h('button',{class:'ghost sm',text:'Change to',onclick:function(){changeMap(this,m.name)}})])])}):[h('tr',{},[h('td',{colspan:4,class:'empty',text:'No map files in '+r.dir})])])}).catch(function(){})}
+function changeMap(btn,m){if(!m)return;ask('Change map to '+m+'?','Every player is moved to the new map.',{ok:'Change map'}).then(function(ok){if(ok)act(btn,api('/api/map',{map:m}),null,'Map → '+m).then(function(){setTimeout(loadMaps,3000)})})}
+
+/* ---------- plugins ---------- */
+function plugAction(btn,action,name){var warn={disable:'Unloads it and moves it to plugins/disabled/.',enable:'Moves it back to plugins/ and loads it.',delete:'Unloads it and moves it to the trash folder in the app data directory.'}[action];
+  ask(action[0].toUpperCase()+action.slice(1)+' '+name+'?',warn,{danger:action==='delete',ok:action}).then(function(ok){if(ok)act(btn,api('/api/plugins/action',{action:action,name:name}),null,name+': '+action+'d').then(loadPlugins)})}
+function loadPlugins(){api('/api/plugins/manage').then(function(r){setText('plugDir',r.dir);fill('plugins',r.plugins.length?r.plugins.map(function(p){var L=p.loaded;
+  return h('tr',{},[h('td',{class:'m',text:p.name}),h('td',{text:p.kind}),h('td',{text:bytes(p.size)}),h('td',{},[h('span',{class:'tag '+(p.enabled?'ok':'warn'),text:p.enabled?'enabled':'disabled'})]),
+    h('td',{},[L?h('span',{class:'tag '+(/LOADED/i.test(L.state)?'ok':'bad'),text:L.name+' '+L.version+' · '+L.state.toLowerCase()}):h('span',{class:'help',text:'not loaded'})]),
+    h('td',{},can('admin')?[h('div',{class:'btns'},[h('button',{class:'ghost sm',text:p.enabled?'Disable':'Enable',onclick:function(){plugAction(this,p.enabled?'disable':'enable',p.name)}}),
+      h('button',{class:'danger sm',text:'Delete',onclick:function(){plugAction(this,'delete',p.name)}})])]:[])])}):[h('tr',{},[h('td',{colspan:6,class:'empty',text:'No plugins found in '+r.dir})])])}).catch(function(e){toast(e.message,true)})}
+
+/* ---------- config ---------- */
+function renderFiles(){var f=$('fFilter').value.toLowerCase();fill('fList',(S.files||[]).filter(function(x){return x.path.toLowerCase().indexOf(f)>=0}).map(function(x){
+  return h('div',{class:x.path===S.file?'on':'',onclick:function(){openFile(x.path)}},[h('span',{text:x.path.replace(/^\w+\//,'')}),h('span',{class:'help',style:'margin:0',text:bytes(x.size)})])}))}
+function loadFiles(){if(!can('admin'))return fill('fList',[h('div',{class:'empty',text:'Owner only'})]);api('/api/files?dir='+$('fDir').value).then(function(r){S.files=r.files;renderFiles()}).catch(function(e){toast(e.message,true)})}
+function openFile(p){$('editor').value='Loading…';api('/api/file?path='+encodeURIComponent(p)).then(function(r){S.file=p;$('fPath').value=p;$('editor').value=r.content;S.orig=r.content;renderFiles()}).catch(function(e){$('editor').value='';toast(e.message,true)})}
+function saveFile(){var p=$('fPath').value.trim();if(!p)return toast('Choose a file path first',true);
+  ask('Save '+p+'?','The current version is backed up first.',{ok:'Save'}).then(function(ok){if(ok)act($('btnSave'),api('/api/file',{path:p,content:$('editor').value}),null,'Saved '+p).then(function(r){if(r){S.file=p;loadFiles()}})})}
+
+/* ---------- admins & bans ---------- */
+function loadAdminsBans(){loadBans();if(can('admin')){loadAdmins();api('/api/moderation').then(function(r){S.blk=r.blacklist;$('blk').value=r.blacklist.join('\n')}).catch(function(){})}}
+function loadBans(){api('/api/bans').then(function(r){fill('bans',r.bans.length?r.bans.map(function(b){return h('tr',{},[h('td',{text:b.type}),h('td',{class:'m',text:b.id}),h('td',{text:b.minutes?b.minutes:'permanent'}),
+  h('td',{},can('admin')?[h('button',{class:'ghost sm',text:'Unban',onclick:function(){var btn=this;ask('Unban '+b.id+'?','Removes the ban and saves the ban list.',{ok:'Unban'}).then(function(ok){if(ok)act(btn,api('/api/bans',{action:'remove',id:b.id}),'banOut','Unbanned').then(loadBans)})}})]:[])])})
+  :[h('tr',{},[h('td',{colspan:4,class:'empty',text:'No saved bans'})])])}).catch(function(e){toast(e.message,true)})}
+function adminChange(btn,body,label){return act(btn,api('/api/admins',body),null,label).then(function(r){if(r){renderAdmins(r);if(r.created)toast('Created '+r.path)}})}
+function renderAdmins(r){$('admPath').textContent=(r.exists?'Editing ':'No admins file found yet; the first add creates ')+r.path;
+  fill('admins',r.admins.length?r.admins.map(function(a){var chips=(a.groups||[]).concat(a.flags||[]).map(function(g){return h('span',{class:'tag'},[g+' ',h('a',{href:'#',title:'remove '+g,text:'×',onclick:function(e){e.preventDefault();
+    ask('Remove '+g+' from '+a.name+'?','The admin entry is removed when no groups or flags remain.',{danger:true,ok:'Remove'}).then(function(ok){if(ok)adminChange($('btnAdmAdd'),{action:'remove',steamid:a.identity,group:g},'Removed '+g)})}})])});
+    return h('tr',{},[h('td',{text:a.name}),h('td',{class:'m',text:a.identity}),h('td',{},chips),h('td',{},[h('button',{class:'danger sm',text:'Remove',onclick:function(){var b=this;
+      ask('Remove admin '+a.name+'?','Deletes the whole entry from the admins file. A backup is kept.',{danger:true,ok:'Remove'}).then(function(ok){if(ok)adminChange(b,{action:'remove',steamid:a.identity},'Removed '+a.name)})}})])])}):[h('tr',{},[h('td',{colspan:4,class:'empty',text:'No admins defined'})])]);
+  fill('smBox',r.sourcemod?[h('h3',{text:'SourceMod admins_simple.ini (read-only)'}),h('div',{class:'help',text:r.sourcemod.path})].concat(r.sourcemod.admins.map(function(a){return h('div',{class:'m',text:a.identity+'  '+a.flags})})):[])}
+function loadAdmins(){api('/api/admins').then(renderAdmins).catch(function(e){$('admPath').textContent=e.message})}
+
+/* ---------- audit ---------- */
+function renderAudit(){var f=$('auFilter').value.toLowerCase();fill('audit',S.audit.filter(function(a){return !f||JSON.stringify(a).toLowerCase().indexOf(f)>=0}).map(function(a){
+  return h('tr',{},[h('td',{text:when(a.ts)}),h('td',{text:a.user}),h('td',{class:'m',text:a.cmd}),h('td',{},[h('span',{class:'tag '+(a.ok?'ok':'bad'),text:a.ok?'ok':'failed'})]),h('td',{class:'help',text:a.detail||''})])}))}
+function loadAudit(){api('/api/audit?n=300').then(function(r){S.audit=r.entries.reverse();renderAudit()}).catch(function(e){toast(e.message,true)})}
+
+/* ---------- wiring ---------- */
+$('loginForm').onsubmit=function(e){e.preventDefault();busy($('btnLogin'),api('/login',{email:$('email').value,password:$('password').value}).then(function(){$('password').value='';return api('/api/me')}).then(showMain).catch(function(e){toast(e.message,true)}))};
+$('btnLogout').onclick=function(){api('/logout',{}).then(showLogin,showLogin)};
+$('mRange').onchange=loadMetrics;
+$('btnRestart').onclick=function(){control(this,{action:'restart',seconds:+$('rsSecs').value||3},'Restart round')};
+fill('ctlFixed',FIXED.map(function(f){return h('button',{class:'ghost sm',text:f[1],onclick:function(){control(this,{action:f[0]},f[1])}})}));
+$('sayForm').onsubmit=function(e){e.preventDefault();var t=$('sayText').value.trim();if(!t)return;act(e.submitter||this.querySelector('button'),api('/api/control',{action:'say',text:t}),'ctlOut','Message sent').then(function(r){if(r)$('sayText').value=''})};
+document.querySelectorAll('[data-act]').forEach(function(b){b.onclick=function(){var t=$('ctlTarget').value.trim();if(!t)return toast('Enter a userid or SteamID',true);
+  control(b,{action:b.getAttribute('data-act'),target:t,minutes:+$('ctlMinutes').value||0},b.textContent+' '+t)}});
+fill('quick',['status','css_plugins list','maps *','timeleft','users'].map(function(c){return h('button',{class:'ghost sm',text:c,onclick:function(){run(c)}})}));
+$('cmdForm').onsubmit=function(e){e.preventDefault();var c=$('cmd').value.trim();$('cmd').value='';run(c)};
+$('cmd').onkeydown=function(e){if(e.key==='ArrowUp'&&S.hi>0){$('cmd').value=S.hist[--S.hi];e.preventDefault()}else if(e.key==='ArrowDown'){S.hi=Math.min(S.hist.length,S.hi+1);$('cmd').value=S.hist[S.hi]||''}};
+$('btnClear').onclick=function(){$('log').textContent=''};
+$('mapFilter').oninput=renderMapSel;$('btnMap').onclick=function(){changeMap(this,$('mapSel').value)};$('mapSel').ondblclick=function(){if(can('operator'))changeMap($('btnMap'),$('mapSel').value)};
+$('btnAddMap').onclick=function(){var v=$('newMap').value.trim();if(v)act(this,api('/api/addmap',{map:v}),'mapOut','Added '+v).then(function(r){if(r){$('newMap').value='';loadMaps()}})};
+$('btnWs').onclick=function(){var v=$('wsId').value.trim(),b=this;if(!/^\d+$/.test(v))return toast('Workshop IDs are numbers only',true);
+  ask('Load workshop map '+v+'?','The server downloads it and changes map right away, so everyone is moved.',{ok:'Load map'}).then(function(ok){if(ok)act(b,api('/api/addmap',{map:v}),'mapOut','Workshop map requested')})};
+$('btnUpMap').onclick=function(){var f=$('mapFile').files[0],b=this;if(!f)return toast('Choose a .vpk or .bsp file',true);if(f.size>64*1048576)return toast('File is larger than 64 MB',true);
+  act(b,readB64(f).then(function(d){$('mapOut').textContent='Uploading '+f.name+' ('+bytes(f.size)+')…';return api('/api/maps/upload',{filename:f.name,data_b64:d,overwrite:$('mapOverwrite').checked})})
+    .then(function(r){r.output='Saved '+r.path+' ('+bytes(r.size)+'). Change to "'+r.map+'" when you are ready.';return r}),'mapOut','Map uploaded').then(function(r){if(r)loadMaps()})};
+$('btnPlugReload').onclick=loadPlugins;
+$('btnZip').onclick=function(){var f=$('zipFile').files[0],b=this;if(!f)return toast('Choose a .zip file',true);if(f.size>64*1048576)return toast('Zip is larger than 64 MB',true);
+  act(b,readB64(f).then(function(d){return api('/api/plugins/action',{action:'upload',zip_b64:d,name:$('zipName').value.trim(),overwrite:$('zipOverwrite').checked})})
+    .then(function(r){r.output='Installed '+r.written+' file(s)'+(r.overwrote?', replaced '+r.overwrote:'')+(r.skipped.length?'\nSkipped (outside plugins/configs): '+r.skipped.join(', '):'')+'\n\n'+(r.output||'');return r}),'zipOut','Plugin installed').then(function(r){if(r)loadPlugins()})};
+$('fDir').onchange=loadFiles;$('fFilter').oninput=renderFiles;$('btnSave').onclick=saveFile;$('btnOpen').onclick=function(){var p=$('fPath').value.trim();if(p)openFile(p)};
+$('editor').onkeydown=function(e){if(e.key==='Tab'){e.preventDefault();document.execCommand('insertText',false,'\t')}};
+$('btnAdmAdd').onclick=function(){var sid=$('admSid').value.trim(),g=$('admGroup').value.trim();if(!/^7656119\d{10}$/.test(sid))return toast('Enter a 64-bit SteamID (17 digits, starts 7656119)',true);if(!g)return toast('Enter a group or flag',true);
+  adminChange(this,{action:'add',steamid:sid,group:g,name:$('admName').value.trim()},'Granted '+g)};
+$('btnBan').onclick=function(){var id=$('banId').value.trim(),m=+$('banMin').value||0,b=this;if(!id)return;ask('Ban '+id+'?',m?'For '+m+' minutes.':'Permanent ban.',{danger:true,ok:'Ban'})
+  .then(function(ok){if(ok)act(b,api('/api/bans',{action:'add',id:id,minutes:m}),'banOut','Banned '+id).then(function(r){if(r){$('banId').value='';loadBans()}})})};
+$('btnBlk').onclick=function(){var lines=$('blk').value.split('\n').map(function(s){return s.trim().toLowerCase()}).filter(function(s){return s&&s[0]!=='#'});
+  var add=lines.filter(function(x){return S.blk.indexOf(x)<0}),rem=S.blk.filter(function(x){return lines.indexOf(x)<0});
+  act(this,api('/api/moderation',{add:add,remove:rem}),null,'Word list saved (+'+add.length+' −'+rem.length+')').then(function(r){if(r)S.blk=r.blacklist})};
+$('auFilter').oninput=renderAudit;$('btnAudit').onclick=loadAudit;
+document.addEventListener('keydown',function(e){var t=e.target.tagName;
+  if(e.key==='/'&&!/INPUT|TEXTAREA|SELECT/.test(t)&&S.me){e.preventDefault();show('Console')}
+  if((e.ctrlKey||e.metaKey)&&e.key==='s'&&S.tab==='Config'){e.preventDefault();saveFile()}});
+window.onhashchange=function(){if(S.me)show(decodeURIComponent(location.hash.slice(1)))};
+api('/api/me').then(showMain).catch(showLogin);
+</script>
+</body>
+</html>
