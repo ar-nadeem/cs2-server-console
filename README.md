@@ -172,6 +172,8 @@ console on the same host or a trusted network.
 
 ```bash
 python3 -m py_compile app.py
+python3 -m unittest discover -s tests      # or: python3 -m pytest tests (stdlib-only tests, pytest optional)
+python3 tests/mock_rcon.py --port 27999 --password test-only   # fake CS2 RCON for local runs
 docker build -t cs2-console .
 docker run --rm -p 8088:8088 -e RCON_PASSWORD=x -v "$PWD/data:/data" cs2-console
 ```
