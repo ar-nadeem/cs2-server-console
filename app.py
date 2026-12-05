@@ -108,6 +108,7 @@ STARTED = time.time()
 # Curated, owner-editable ConVars. This is the ONLY set /api/cvars will read or write.
 # type: int | float | bool | enum | action (action = a bare command, never read back).
 CVAR_TTL = 10
+RCON_CHAIN_MAX = 900  # bytes per chained cvar read; CS2 drops the connection above ~1010
 CVAR_GROUPS = (
     ("Warmup", (
         ("mp_warmuptime", "int", 0, 3600, "Warmup length", "Seconds of warmup before the match starts."),
@@ -1676,28 +1677,77 @@ def coerce_cvar(spec, value):
     return str(num) if t == "int" else ("%g" % num)
 
 
-def read_cvars(names):
-    """Read cvars over RCON. One chained query per call, then a single-name retry for misses."""
+def chunk_cvar_names(names, limit=RCON_CHAIN_MAX):
+    """Group names so each ';'-joined command stays <= limit UTF-8 bytes (an over-long name goes alone)."""
+    chunks, cur, size = [], [], 0
+    for n in names:
+        add = len(n.encode("utf-8"))
+        if cur and size + 1 + add > limit:
+            chunks.append(cur)
+            cur, size = [], 0
+        size += add + (1 if cur else 0)
+        cur.append(n)
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def read_cvars_report(names):
+    """Read cvars over RCON; returns (values, error) where error is None or a partial-failure note.
+
+    Names go out in byte-limited chained queries, one at a time (CS2 closes the connection on long
+    commands and answers with the newest request id, so nothing is pipelined), then a single-name
+    retry for misses. A failed chunk only leaves its own names as None. Raises RconError if no
+    chunk could be read at all.
+    """
     names = [n for n in names if CVARS[n]["type"] != "action"]
-    out = {}
-    if names:
-        text = rcon(";".join(names))
-        for n in names:
+    out, unread, errors = {}, [], []
+    for chunk in chunk_cvar_names(names):
+        try:
+            text = rcon(";".join(chunk))
+        except RconError as exc:
+            errors.append(str(exc))
+            unread.extend(chunk)
+            out.update(dict.fromkeys(chunk))
+            continue
+        for n in chunk:
             out[n] = parse_cvar(n, text)
-        for n in [n for n in names if out[n] is None]:
+    if names and len(unread) == len(names):
+        raise RconError(errors[0])
+    misses = [n for n in names if out[n] is None and n not in unread]
+    for i, n in enumerate(misses):
+        try:
             out[n] = parse_cvar(n, rcon(n))
-    return {n: cvar_from_raw(CVARS[n], raw) for n, raw in out.items()}
+        except RconError as exc:
+            errors.append(str(exc))
+            unread.extend(misses[i:])
+            break
+    err = None
+    if unread:
+        err = "%s (%d of %d settings unread: %s%s)" % (
+            errors[0], len(unread), len(names), ", ".join(unread[:5]), ", ..." if len(unread) > 5 else "")
+    return {n: cvar_from_raw(CVARS[n], raw) for n, raw in out.items()}, err
+
+
+def read_cvars(names):
+    """Read cvars over RCON (see read_cvars_report); names in a failed chunk come back as None."""
+    return read_cvars_report(names)[0]
 
 
 def cvars_view(fresh=False):
     """Grouped cvar specs with current values (cached CVAR_TTL seconds)."""
     if fresh:
         _cache.pop("cvars", None)
-    err = None
-    try:
-        values = cached("cvars", CVAR_TTL, lambda: read_cvars(list(CVARS)))
-    except RconError as exc:
-        values, err = {}, str(exc)
+    err, hit = None, _cache.get("cvars")
+    if hit and time.time() - hit[0] < CVAR_TTL:
+        values = hit[1]
+    else:
+        try:
+            values, err = read_cvars_report(list(CVARS))
+        except RconError as exc:
+            values, err = {}, str(exc)
+        if not err:  # partial reads are reported, not cached
+            _cache["cvars"] = (time.time(), values)
     saved = get_settings()["cvars"]
     found = cfg_catalog(fresh)
 

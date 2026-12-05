@@ -96,6 +96,10 @@ class Handler(socketserver.BaseRequestHandler):
                 authed = body == self.server.password
                 self._send(pid if authed else -1, AUTH_RESPONSE, "")
             elif ptype == EXEC and authed:
+                self.server.received.append(body)
+                limit, drop = self.server.max_command, self.server.drop_if
+                if (limit is not None and len(body.encode("utf-8")) > limit) or (drop and drop(body)):
+                    return  # like CS2 with an over-long command: close without answering
                 self._send(pid, RESPONSE_VALUE, self.server.game.run(body))
                 if self.server.log_path:
                     with open(self.server.log_path, "a", encoding="utf-8") as f:
@@ -108,9 +112,13 @@ class MockRcon(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, port=0, password="test-only", log_path=None, status_fixture="status_cs2_humans_bots.txt"):
+    def __init__(self, port=0, password="test-only", log_path=None, status_fixture="status_cs2_humans_bots.txt",
+                 max_command=None, drop_if=None):
+        """max_command: close the connection on EXEC bodies longer than this many bytes (CS2: ~1010).
+        drop_if: optional callable(body) -> bool that also closes the connection (fault injection)."""
         super().__init__(("127.0.0.1", port), Handler)
         self.password, self.log_path = password, log_path
+        self.max_command, self.drop_if, self.received = max_command, drop_if, []
         self.game = FakeServer(status_fixture)
 
     @property
