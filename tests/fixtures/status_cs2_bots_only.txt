@@ -1,0 +1,13 @@
+Server:  Running [0.0.0.0:27015]
+hostname : Bots Only
+version  : 1.41.2.4/14124 10372 insecure  public
+udp/ip   : 0.0.0.0:27015 (public: 203.0.113.10:27015)
+os/type  : Linux dedicated
+players  : 0 humans, 1 bot (10 max) (not hibernating) (unreserved)
+loaded spawngroup(  1)  : SV:  [1: workshop/3070284539/aim_botz | main lump | mapload]
+
+---------players--------
+  id     time ping loss      state   rate adr name
+65535 [NoChan]    0    0 challenging      0unknown ''
+    1      BOT    0    0     active      0 'Albert'
+#end

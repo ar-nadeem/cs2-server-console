@@ -594,38 +594,70 @@ def set_mode(name):
         os.replace(tmp, STATE_FILE)
 
 
+# CS:GO rows: # <userid> <slot> "name" STEAM_x time ping loss state rate addr (kept as a fallback).
 PLAYER_RE = re.compile(r'#\s*(\d+)\s+"([^"]*)"\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(\S*)')
+# CS2 rows (below "---------players--------"):  id  time ping loss state rate adr 'name'
+#     2    00:31   41    0     active 786432 203.0.113.7:27005 'Alice'
+#     3      BOT    0    0     active      0 'Bot Name'
+# 65535 [NoChan]    0    0 challenging      0unknown ''     <- placeholder row, skipped
+# There is no SteamID column in CS2 status output.
+CS2_PLAYER_RE = re.compile(
+    r"^\s*(\d+)\s+(BOT|\[NoChan\]|\d+(?::\d+)+)\s+(\d+)\s+(\d+)\s+([A-Za-z_]+)\s+(\d+)\s*(\S*?)\s*'(.*)'\s*$")
+CS2_PLACEHOLDER_ID = "65535"
 
 
 def parse_status(text):
-    """Parse `status` output into hostname/map/player info."""
+    """Parse `status` output (CS2 format, CS:GO rows as fallback) into hostname/map/player info.
+
+    Players: slot (userid), name, steamid (None on CS2), connected (time or "BOT"),
+    ping, loss, state, rate, addr, bot.
+    """
     info = {"hostname": None, "map": None, "players": [], "max_players": None, "secure": None, "ip": None}
-    for line in text.splitlines():
+    for line in (text or "").splitlines():
         s = line.strip()
-        if s.startswith("hostname"):
+        if s.startswith("hostname") and ":" in s:
             info["hostname"] = s.split(":", 1)[1].strip()
         elif s.startswith("udp/ip"):
-            m = re.search(r"\(public ([^)]+)\)", s)
+            m = re.search(r"\(public:?\s*([^)\s]+)\s*\)", s)
             if m:
                 info["ip"] = m.group(1)
-        elif s.startswith("players"):
-            m = re.search(r"(\d+) humans,\s*(\d+) bots(?:\s*\((\d+) max\))?", s)
+        elif s.startswith("players") and ":" in s:
+            m = re.search(r"(\d+) humans?,\s*(\d+) bots?(?:\s*\((\d+) max\))?", s)
             if m:
                 info["humans"], info["bots"] = int(m.group(1)), int(m.group(2))
                 info["max_players"] = int(m.group(3)) if m.group(3) else None
+            if "hibernating" in s:
+                info["hibernating"] = "not hibernating" not in s
         elif s.startswith("version"):
             info["secure"] = " secure " in s + " "
         elif "loaded spawngroup" in s and "SV:" in s:
             m = re.search(r"\[1:\s*(\S+)\s*\|", s)
             if m:
                 info["map"] = m.group(1)
+        elif s.startswith("map ") and ":" in s and not info["map"]:
+            parts = s.split(":", 1)[1].split()
+            info["map"] = parts[0] if parts else None
+        m = CS2_PLAYER_RE.match(line)
+        if m:
+            if m.group(1) == CS2_PLACEHOLDER_ID or m.group(2) == "[NoChan]":
+                continue
+            bot = m.group(2) == "BOT"
+            info["players"].append({
+                "slot": m.group(1), "name": m.group(8), "steamid": None,
+                "connected": m.group(2), "ping": m.group(3), "loss": m.group(4),
+                "state": m.group(5), "rate": m.group(6), "addr": "" if bot else m.group(7), "bot": bot,
+            })
+            continue
         m = PLAYER_RE.search(line)
         if m:
             info["players"].append({
                 "slot": m.group(1), "name": m.group(2), "steamid": m.group(3),
                 "connected": m.group(4), "ping": m.group(5), "loss": m.group(6),
-                "state": m.group(7), "addr": m.group(8),
+                "state": m.group(7), "rate": None, "addr": m.group(8), "bot": m.group(3) == "BOT",
             })
+    if "humans" not in info and info["players"]:
+        info["bots"] = sum(1 for p in info["players"] if p["bot"])
+        info["humans"] = len(info["players"]) - info["bots"]
     return info
 
 

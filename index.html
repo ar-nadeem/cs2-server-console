@@ -167,7 +167,7 @@ footer{max-width:1500px;margin:0 auto;padding:0 18px 22px;color:var(--tx3);font-
 
 <section class="tab" data-tab="Players"><div class="card">
   <h2>Connected players <span class="tag" id="pc">0</span></h2>
-  <div class="help">Kick removes the player now. Ban runs <code>banid</code> for the chosen length and saves it with <code>writeid</code>. Owner and operators can kick and ban; only the owner can unban. A <span class="tag bad">banned</span> tag means the SteamID is in the saved ban list.</div>
+  <div class="help">Kick removes the player now. Ban runs <code>banid</code> for the chosen length and saves it with <code>writeid</code>. Owner and operators can kick and ban; only the owner can unban. A <span class="tag bad">banned</span> tag means the SteamID is in the saved ban list. CS2's <code>status</code> output has no SteamID column, so rows show the userid; ban by SteamID from <b>Admins &amp; Bans</b>.</div>
   <div class="scroll"><table><thead><tr><th>#</th><th>Name</th><th>SteamID</th><th>Ping</th><th>Loss</th><th>State</th><th>Time</th><th>Actions</th></tr></thead><tbody id="players"></tbody></table></div>
 </div></section>
 
@@ -384,12 +384,12 @@ function playerRow(p){var real=realSid(p.steamid),id=real?p.steamid:'#'+p.slot,b
           .then(function(ok){if(ok)act(b,api('/api/control',{action:'ban',target:p.steamid,minutes:mins}),null,'Banned '+p.name+' ('+label+')').then(loadBanList)})}}))}}
   if(ban&&can('admin'))acts.push(h('button',{class:'ghost sm',text:'Unban',onclick:function(){var b=this;ask('Unban '+p.name+'?','Removes '+ban.id+' from the saved ban list.',{ok:'Unban'})
     .then(function(ok){if(ok)act(b,api('/api/bans',{action:'remove',id:ban.id}),null,'Unbanned '+p.name).then(loadBanList)})}}));
-  var tr=h('tr',{},[h('td',{class:'m',text:p.slot}),h('td',{},[p.name,ban?h('span',{class:'tag bad',style:'margin-left:6px',title:ban.minutes?ban.minutes+' min':'permanent',text:'banned'}):null]),
-    h('td',{class:'m',text:p.steamid}),cells.ping,cells.loss,cells.state,cells.time,h('td',{},[h('div',{class:'btns'},acts)])]);
+  var tr=h('tr',{},[h('td',{class:'m',text:p.slot}),h('td',{},[p.name,p.bot?h('span',{class:'tag',style:'margin-left:6px',text:'bot'}):null,ban?h('span',{class:'tag bad',style:'margin-left:6px',title:ban.minutes?ban.minutes+' min':'permanent',text:'banned'}):null]),
+    h('td',{class:'m',text:p.steamid||'-'}),cells.ping,cells.loss,cells.state,cells.time,h('td',{},[h('div',{class:'btns'},acts)])]);
   return{tr:tr,cells:cells}}
 /* Rows are rebuilt only when the player set or ban state changes, so open selects aren't reset by ping updates. */
 function renderPlayers(ps){S.players=ps;setText('pc',ps.length);
-  var key=JSON.stringify(ps.map(function(p){var b=realSid(p.steamid)&&S.banned[acct(p.steamid)];return[p.slot,p.steamid,p.name,!!b]}));
+  var key=JSON.stringify(ps.map(function(p){var b=realSid(p.steamid)&&S.banned[acct(p.steamid)];return[p.slot,p.steamid,p.name,!!p.bot,!!b]}));
   if(key===S.pkey&&S.prows){ps.forEach(function(p,i){var c=S.prows[i].cells;c.ping.textContent=p.ping;c.loss.textContent=p.loss;c.state.textContent=p.state;c.time.textContent=p.connected});return}
   S.pkey=key;S.prows=ps.map(playerRow);
   fill('players',ps.length?S.prows.map(function(r){return r.tr}):[h('tr',{},[h('td',{colspan:8,class:'empty',text:'Nobody connected'})])])}
