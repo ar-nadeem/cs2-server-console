@@ -1,0 +1,35 @@
+// leading comment "with quotes" { and braces }
+"Root"
+{
+	"plain"		"value"	// trailing comment
+	unquoted_key	unquoted_value
+	"escaped"	"say \"hi\" \\ back"
+	"empty"		""
+	"url"		"http://example.com/x"   // the // inside quotes is not a comment
+	"cond"		"pc"	[$WIN32]
+	"nested"
+	{
+		"deeper" { "a" "1" "a" "2" }
+		"tab	in"		"key"
+	}
+	"mapgroups"
+	{
+		"mg_test" // comment after a group name
+		{
+			"displayname"	"Test group"
+			"maps"
+			{
+				"de_dust2"	""
+				"workshop/3070253400/aim_redline_fp"	"Redline FP"
+				"workshop/3070253400/aim_redline_fp"	""   // duplicate, ignored
+				"DE_Dust2_vanity"	""
+				"workshop/1/workshop_preview_dust2"	""
+				"lobby_mapveto"	""
+				workshop/42/unquoted_ws	""
+			}
+		}
+		"mg_unclosed"
+		{
+			"maps"
+			{
+				"de_nuke"	""

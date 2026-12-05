@@ -9,6 +9,7 @@ WRITE_ROOTS (cfg, CSS plugins, CSS configs, and maps/ for uploads).
 
 import base64
 import binascii
+import fnmatch
 import hashlib
 import hmac
 import io
@@ -46,6 +47,16 @@ PLUGINS_DIR = os.path.join(CSS_DIR, "plugins")
 DISABLED_DIR = os.path.join(PLUGINS_DIR, "disabled")
 CSS_CFG_DIR = os.path.join(CSS_DIR, "configs")
 SM_ADMINS_FILE = os.path.join(CSGO_DIR, "addons", "sourcemod", "configs", "admins_simple.ini")
+# Map groups (gamemodes_server.txt) and GameModeManager's mode list; empty = auto (see mapgroups_path()).
+MAPGROUPS_FILE = os.environ.get("MAPGROUPS_FILE", "").strip()
+GMM_CONFIG = os.environ.get("GMM_CONFIG", "").strip()
+# Map files and map-group entries that are not playable levels; comma-separated, shell-style globs on the
+# map name (no extension, no workshop/<id>/ prefix), case-insensitive.
+MAP_HIDE_DEFAULT = "*_vanity,workshop_preview_*,lobby_mapveto,graphics_settings"
+MAP_HIDE = tuple(p.strip().lower() for p in os.environ.get("MAP_HIDE", MAP_HIDE_DEFAULT).split(",") if p.strip())
+# 1 = switch modes GameModeManager knows with `css_mode "<name>"` (GMM runs the cfg, then loads the mode's
+# default map after its countdown); 0 = always `exec <mode>.cfg` + changelevel/host_workshop_map from here.
+MODE_SWITCH_GMM = os.environ.get("MODE_SWITCH_GMM", "1") != "0"
 WRITE_ROOTS = (CFG_DIR, PLUGINS_DIR, CSS_CFG_DIR, MAPS_DIR)
 FILE_ROOTS = {"cfg": CFG_DIR, "css": CSS_CFG_DIR}
 TEXT_EXT = (".cfg", ".txt", ".json", ".jsonc", ".ini", ".toml", ".yml", ".yaml", ".vdf", ".kv3", ".conf")
@@ -597,12 +608,22 @@ def dir_size(path):
 
 
 # ------------------------------------------------------------------ maps & modes
-def disk_maps():
-    """Map files in /csgo/maps with sizes."""
+def map_hidden(name):
+    """True for map names that are not playable levels (MAP_HIDE: *_vanity, workshop_preview_*, ...)."""
+    n = str(name or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+    if n.endswith((".vpk", ".bsp")):
+        n = n[:-4]
+    return any(fnmatch.fnmatchcase(n, p) for p in MAP_HIDE)
+
+
+def disk_maps(include_hidden=False):
+    """Map files in /csgo/maps with sizes (non-playable files from MAP_HIDE left out unless asked)."""
     if not os.path.isdir(MAPS_DIR):
         return []
     out = []
     for fn in sorted(os.listdir(MAPS_DIR)):
+        if not include_hidden and map_hidden(fn):
+            continue
         if fn.endswith((".vpk", ".bsp")) and os.path.isfile(os.path.join(MAPS_DIR, fn)):
             st = os.stat(os.path.join(MAPS_DIR, fn))
             out.append({"file": fn, "name": os.path.splitext(fn)[0], "size": st.st_size, "mtime": int(st.st_mtime)})
@@ -630,7 +651,7 @@ def list_maps():
         pass
     found.update(m["name"] for m in disk_maps())
     found.update(load_favs())
-    return sorted(found)
+    return sorted(m for m in found if not map_hidden(m))
 
 
 def list_modes():
@@ -656,6 +677,347 @@ def set_mode(name):
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(name)
         os.replace(tmp, STATE_FILE)
+
+
+# ------------------------------------------------------------------ map groups (gamemodes_server.txt + GameModeManager)
+def _kv_tokens(text):
+    """Tokens of a Valve KeyValues text: ("s", str) for strings, ("{",) / ("}",) for braces.
+    Handles quoted strings with \\" \\\\ \\n \\t escapes, unquoted words, // comments and [$PLATFORM] conditionals."""
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in " \t\r\n\ufeff":
+            i += 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j + 1
+        elif c in "{}":
+            yield (c,)
+            i += 1
+        elif c == "[":  # conditional like [$WIN32]: applies to the previous pair; ignored
+            j = text.find("]", i)
+            i = n if j < 0 else j + 1
+        elif c == '"':
+            i += 1
+            buf = []
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n and text[i + 1] in '"\\nt':
+                    buf.append({"n": "\n", "t": "\t"}.get(text[i + 1], text[i + 1]))
+                    i += 2
+                else:
+                    buf.append(text[i])
+                    i += 1
+            i += 1  # closing quote (or EOF on an unterminated string)
+            yield ("s", "".join(buf))
+        else:
+            j = i
+            while j < n and text[j] not in ' \t\r\n{}"' and not text.startswith("//", j):
+                j += 1
+            yield ("s", text[i:j])
+            i = j
+
+
+def parse_keyvalues(text):
+    """Parse Valve KeyValues into nested [(key, value)] lists (value: str or list), keeping order and duplicates.
+    Lenient: unbalanced braces, a key without a value and stray tokens never raise."""
+    root = []
+    stack = [root]
+    key = None
+    for tok in _kv_tokens(text or ""):
+        cur = stack[-1]
+        if tok[0] == "{":
+            child = []
+            cur.append((key if key is not None else "", child))
+            stack.append(child)
+            key = None
+        elif tok[0] == "}":
+            if key is not None:
+                cur.append((key, ""))
+                key = None
+            if len(stack) > 1:
+                stack.pop()
+        elif key is None:
+            key = tok[1]
+        else:
+            cur.append((key, tok[1]))
+            key = None
+    if key is not None:
+        stack[-1].append((key, ""))
+    return root
+
+
+def kv_get(pairs, key):
+    """First value for key (case-insensitive) in a parsed KeyValues list, or None."""
+    k = key.lower()
+    for name, value in pairs if isinstance(pairs, list) else ():
+        if name.lower() == k:
+            return value
+    return None
+
+
+WORKSHOP_ENTRY_RE = re.compile(r"^workshop/(\d{1,20})(?:/(.*))?$", re.I)
+WORKSHOP_ID_RE = re.compile(r"^\d{1,20}$")
+STOCK_MAP_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_\-.]{0,79}$")
+
+
+def map_entry(entry, display=""):
+    """One map-group entry: stock "de_dust2" or workshop "workshop/<id>/<name>" (GMM also takes a bare id)."""
+    entry = str(entry or "").strip()
+    m = WORKSHOP_ENTRY_RE.match(entry) or (WORKSHOP_ID_RE.match(entry) and re.match(r"^(\d+)()$", entry))
+    if m:
+        wid = m.group(1)
+        name = (m.group(2) or "").strip("/").rsplit("/", 1)[-1] or wid
+        return {"entry": entry, "name": name, "display": str(display or "").strip() or name, "kind": "workshop",
+                "workshop_id": wid}
+    return {"entry": entry, "name": entry, "display": str(display or "").strip() or entry, "kind": "stock",
+            "workshop_id": None}
+
+
+def parse_mapgroups(text):
+    """{group: {"name", "displayname", "maps": [map_entry...]}} from gamemodes_server.txt, in file order.
+    Looks for "mapgroups" blocks at the top level or one level down (inside "GameModes_Server.txt")."""
+    root = parse_keyvalues(text)
+    blocks = [v for k, v in root if k.lower() == "mapgroups" and isinstance(v, list)]
+    for _, v in root:
+        if isinstance(v, list):
+            blocks += [vv for kk, vv in v if kk.lower() == "mapgroups" and isinstance(vv, list)]
+    groups = {}
+    for block in blocks:
+        for gname, body in block:
+            if not isinstance(body, list) or not gname:
+                continue
+            g = groups.setdefault(gname, {"name": gname, "displayname": gname, "maps": []})
+            disp = kv_get(body, "displayname")
+            if isinstance(disp, str) and disp.strip():
+                g["displayname"] = disp.strip()
+            seen = {m["entry"].lower() for m in g["maps"]}
+            for maps in (v for k, v in body if k.lower() == "maps" and isinstance(v, list)):
+                for entry, disp in maps:
+                    if entry and isinstance(disp, str) and entry.lower() not in seen:
+                        seen.add(entry.lower())
+                        g["maps"].append(map_entry(entry, disp))
+    return groups
+
+
+def _strip_json_comments(text):
+    """Drop // and /* */ comments outside strings (GameModeManager configs are JSON, sometimes with comments)."""
+    return re.sub(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', lambda m: m.group(1) or "", text, flags=re.S)
+
+
+def gmm_config_path():
+    return GMM_CONFIG or os.path.join(CSS_CFG_DIR, "plugins", "GameModeManager", "GameModeManager.json")
+
+
+def load_gmm():
+    """GameModeManager's modes: {"path", "error", "modes": [{name, config, default_map, groups}], "mapgroup_file"}."""
+    path = gmm_config_path()
+    out = {"path": path, "error": None, "modes": [], "mapgroup_file": None}
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            raw = f.read(MAX_TEXT * 4)
+    except OSError:
+        out["error"] = "not found"
+        return out
+    try:
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = json.loads(_strip_json_comments(raw))
+    except ValueError as exc:
+        out["error"] = "invalid JSON: %s" % exc
+        return out
+    gm = data.get("GameModes") if isinstance(data, dict) else None
+    gm = gm if isinstance(gm, dict) else {}
+    if isinstance(gm.get("MapGroupFile"), str) and gm["MapGroupFile"].strip():
+        out["mapgroup_file"] = gm["MapGroupFile"].strip()
+    entries = [e for e in (gm.get("List") or []) if isinstance(e, dict)]
+    if isinstance(gm.get("Default"), dict):
+        entries.append(gm["Default"])  # only used when its name isn't in List
+    seen = set()
+    for e in entries:
+        name, cfg = str(e.get("Name") or "").strip(), str(e.get("Config") or "").strip()
+        if not name or not cfg or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        dm = e.get("DefaultMap")
+        groups = [str(g).strip() for g in (e.get("MapGroups") or []) if str(g).strip()]
+        out["modes"].append({"name": name, "config": cfg, "default_map": str(dm).strip() if dm else None,
+                             "groups": groups})
+    return out
+
+
+def mapgroups_path(gmm=None):
+    """MAPGROUPS_FILE, else GameModeManager's MapGroupFile (relative to CSGO_DIR), else gamemodes_server.txt."""
+    if MAPGROUPS_FILE:
+        return MAPGROUPS_FILE
+    rel = (gmm or {}).get("mapgroup_file")
+    if rel:
+        try:
+            full = safe_path(CSGO_DIR, rel)
+            if os.path.isfile(full):
+                return full
+        except ApiError:
+            pass
+    return os.path.join(CSGO_DIR, "gamemodes_server.txt")
+
+
+CFG_GAMEMODE_RE = re.compile(r'^[ \t]*css_gamemode[ \t]+"?([^"\r\n]+?)"?[ \t]*(?://.*)?$', re.M)
+CFG_MAPGROUP_RE = re.compile(r"^[ \t]*(?://[ \t]*)?mapgroup[ \t]+\"?([A-Za-z0-9_.\-]+)", re.M)
+
+
+def cfg_hints(mode):
+    """From cfg/<mode>.cfg: the GameModeManager name it sets (css_gamemode) and its map group comment/command."""
+    try:
+        with open(os.path.join(CFG_DIR, mode + ".cfg"), encoding="utf-8", errors="replace") as f:
+            text = f.read(MAX_TEXT)
+    except OSError:
+        return {"gamemode": None, "mapgroup": None}
+    gm, mg = CFG_GAMEMODE_RE.search(text), CFG_MAPGROUP_RE.search(text)
+    return {"gamemode": gm.group(1).strip() if gm else None, "mapgroup": mg.group(1) if mg else None}
+
+
+def _norm_group(name):
+    return str(name or "").lower().replace("-", "_")
+
+
+def build_map_catalog():
+    """Modes with their map groups and maps: console modes (cfg + _settings.cfg) merged with GameModeManager's list.
+    A console mode takes GMM's entry when the cfg file matches (case-insensitive) or the cfg's css_gamemode names it;
+    otherwise its group is mg_<mode> (- and _ equivalent), else the cfg's `// mapgroup mg_x` line."""
+    gmm = load_gmm()
+    path = mapgroups_path(gmm)
+    error = None
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            groups = parse_mapgroups(f.read(MAX_TEXT * 4))
+    except OSError:
+        groups, error = {}, "map group file not found: %s" % path
+    by_norm = {_norm_group(g): g for g in groups}
+    on_disk = {m["name"].lower() for m in disk_maps()}
+    gmm_by_cfg = {os.path.splitext(m["config"])[0].lower(): m for m in gmm["modes"]}
+    gmm_by_name = {m["name"].lower(): m for m in gmm["modes"]}
+
+    def make(mode_id, cfg, name, gm, wanted, source):
+        found = [by_norm[_norm_group(g)] for g in wanted if _norm_group(g) in by_norm]
+        maps, seen = [], set()
+        for g in found:
+            for m in groups[g]["maps"]:
+                if m["entry"].lower() in seen or map_hidden(m["entry"]):
+                    continue
+                seen.add(m["entry"].lower())
+                m = dict(m, group=g)
+                if m["kind"] == "stock":
+                    m["installed"] = m["name"].lower() in on_disk
+                maps.append(m)
+        return {"id": mode_id, "cfg": cfg, "name": name, "gmm": gm["name"] if gm else None,
+                "switchable": mode_id is not None, "source": source if found else None, "groups": found,
+                "missing_groups": [g for g in wanted if _norm_group(g) not in by_norm],
+                "default_map": resolve_default_map(gm["default_map"] if gm else None, maps), "maps": maps}
+
+    modes, used = [], set()
+    for mode in list_modes():
+        hints = cfg_hints(mode)
+        gm = gmm_by_cfg.get(mode.lower()) or gmm_by_name.get((hints["gamemode"] or "").lower())
+        if gm:
+            used.add(gm["name"].lower())
+            modes.append(make(mode, mode + ".cfg", gm["name"], gm, gm["groups"], "GameModeManager"))
+            continue
+        if "mg_" + _norm_group(mode) in by_norm:
+            wanted, source = ["mg_" + mode], "group name"
+        elif hints["mapgroup"]:
+            wanted, source = [hints["mapgroup"]], "cfg mapgroup line"
+        else:
+            wanted, source = ["mg_" + mode], "group name"
+        modes.append(make(mode, mode + ".cfg", hints["gamemode"] or mode, None, wanted, source))
+    for gm in gmm["modes"]:
+        if gm["name"].lower() not in used:
+            modes.append(make(None, gm["config"], gm["name"], gm, gm["groups"], "GameModeManager"))
+    return {"file": path, "error": error, "gmm_config": gmm["path"], "gmm_error": gmm["error"],
+            "hide_patterns": list(MAP_HIDE), "modes": modes,
+            "groups": {g: {"displayname": v["displayname"], "count": len(v["maps"])} for g, v in groups.items()}}
+
+
+def resolve_default_map(default, maps):
+    """GameModeManager's DefaultMap (a map name or a workshop id) as a map entry, else the group's first map."""
+    if default:
+        d = str(default).strip()
+        for m in maps:
+            if d.lower() in (m["name"].lower(), m["entry"].lower()) or d == m["workshop_id"]:
+                return m
+        m = map_entry(d)
+        if m["kind"] == "workshop" or STOCK_MAP_RE.match(d):
+            return m
+    return maps[0] if maps else None
+
+
+def map_catalog(fresh=False):
+    """Cached (60 s) build_map_catalog()."""
+    if fresh:
+        _cache.pop("mapcat", None)
+    return cached("mapcat", 60, build_map_catalog)
+
+
+def catalog_mode(mode_id):
+    """The catalog entry for a console mode id, or None (missing files never raise here)."""
+    try:
+        cat = map_catalog()
+    except Exception as exc:  # noqa: BLE001 - a broken map group file must not block mode switching
+        print("map catalog failed: %r" % exc, flush=True)
+        return None
+    return next((m for m in cat["modes"] if m["id"] == mode_id), None)
+
+
+def map_matches(current, m):
+    """Is the live map name (from status) this map entry? Workshop maps show by name, sometimes with the id."""
+    c = str(current or "").strip().lower()
+    if not c:
+        return False
+    names = {m["name"].lower(), m["entry"].lower()}
+    if m.get("workshop_id"):
+        names.add(m["workshop_id"])
+    return c in names or c.rsplit("/", 1)[-1] in names
+
+
+def map_command(target, known=None):
+    """(command, map entry) to load `target`: workshop "workshop/<id>/<name>" or bare id -> host_workshop_map <id>
+    (digits only); anything else must be a known stock map -> changelevel <name>."""
+    target = str(target or "").strip()
+    m = map_entry(target)
+    if m["kind"] == "workshop":
+        if not WORKSHOP_ID_RE.match(m["workshop_id"] or ""):
+            raise ApiError(400, "workshop IDs are digits only")
+        return "host_workshop_map " + m["workshop_id"], m
+    if target.lower().startswith("workshop/"):
+        raise ApiError(400, "workshop map entries look like workshop/<digits>/<name>")
+    if not STOCK_MAP_RE.match(target) or map_hidden(target):
+        raise ApiError(400, "unknown map")
+    if known is None:
+        known = known_stock_maps()
+    if target.lower() not in {k.lower() for k in known}:
+        raise ApiError(400, "unknown map")
+    return "changelevel " + target, m
+
+
+def known_stock_maps():
+    """Stock maps the console may changelevel to: server/disk/owner list plus stock entries of the map groups."""
+    names = set(cached("maps", 45, list_maps))
+    try:
+        for mode in map_catalog()["modes"]:
+            names.update(m["name"] for m in mode["maps"] if m["kind"] == "stock")
+    except Exception:  # noqa: BLE001
+        pass
+    return names
+
+
+def maps_view():
+    """GET /api/maps/installed: map files (filtered), owner extras, maps by mode, upload limits."""
+    cat = map_catalog()
+    return {"dir": MAPS_DIR, "maps": disk_maps(), "extra": [m for m in load_favs() if not map_hidden(m)],
+            "hidden": [m["file"] for m in disk_maps(include_hidden=True) if map_hidden(m["file"])],
+            "max_upload": MAX_UPLOAD, "extensions": [".vpk", ".bsp"], "current_mode": current_mode(),
+            "modes": cat["modes"], "groups": cat["groups"], "mapgroups_file": cat["file"],
+            "mapgroups_error": cat["error"], "gmm_config": cat["gmm_config"], "gmm_error": cat["gmm_error"],
+            "hide_patterns": cat["hide_patterns"]}
 
 
 # CS:GO rows: # <userid> <slot> "name" STEAM_x time ping loss state rate addr (kept as a fallback).
@@ -2051,15 +2413,14 @@ def int_arg(value, lo, hi, default):
 SIMPLE_GETS = (
     ("/api/me", "viewer", lambda req: {"email": req.email, "role": req.role}),
     ("/api/state", "viewer", lambda req: server_state()),
-    ("/api/maps/installed", "viewer", lambda req: {"dir": MAPS_DIR, "maps": disk_maps(), "extra": load_favs(),
-                                                    "max_upload": MAX_UPLOAD, "extensions": [".vpk", ".bsp"]}),
+    ("/api/maps/installed", "viewer", lambda req: maps_view()),
     ("/api/version", "viewer", lambda req: {"version": APP_VERSION, "build": APP_BUILD, "started": int(STARTED),
                                             "uptime_s": int(time.time() - STARTED)}),
     ("/api/cvars", "viewer", lambda req: cvars_view(req.q("fresh") == "1")),
     ("/api/settings", "viewer", lambda req: settings_view()),
     ("/api/cvar", "viewer", lambda req: read_discovered(req.q("name"))),
     ("/api/presets", "viewer", lambda req: presets_view(req.role)),
-    ("/api/modes", "viewer", lambda req: {"modes": cached("modes", 60, list_modes), "current": current_mode()}),
+    ("/api/modes", "viewer", lambda req: modes_view()),
     ("/api/plugins", "viewer", lambda req: {"plugins": parse_plugins(rcon("css_plugins list"))}),
     ("/api/plugins/manage", "viewer", lambda req: plugin_entries(req.q("fresh") == "1")),
     ("/api/metrics", "viewer", lambda req: metrics_report(int_arg(req.q("hours", "24"), 1, 168, 24))),
@@ -2078,7 +2439,29 @@ def api_maps(req):
         current = server_state().get("map")
     except RconError:
         current = None
-    return {"maps": cached("maps", 45, list_maps), "current": current}
+    workshop, seen = [], set()
+    try:
+        for mode in map_catalog()["modes"]:
+            for m in mode["maps"]:
+                if m["kind"] == "workshop" and m["workshop_id"] not in seen:
+                    seen.add(m["workshop_id"])
+                    workshop.append({"entry": m["entry"], "name": m["name"], "workshop_id": m["workshop_id"]})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"maps": cached("maps", 45, list_maps), "workshop": workshop, "current": current}
+
+
+def modes_view():
+    """GET /api/modes: switchable modes, the current one, and each mode's map group summary."""
+    modes = cached("modes", 60, list_modes)
+    info = {}
+    for m in modes:
+        c = catalog_mode(m)
+        if c:
+            d = c["default_map"]
+            info[m] = {"name": c["name"], "gmm": c["gmm"], "groups": c["groups"], "count": len(c["maps"]),
+                       "default_map": d["name"] if d else None, "default_workshop_id": d["workshop_id"] if d else None}
+    return {"modes": modes, "current": current_mode(), "maps": info}
 
 
 @route("GET", "/api/moderation")
@@ -2117,19 +2500,23 @@ def api_map(req):
 
 
 def change_map(req, target):
-    """changelevel to a known map, audited; saved settings are re-applied afterwards."""
-    target = str(target or "").strip()
-    if target not in set(cached("maps", 45, list_maps)):
-        raise ApiError(400, "unknown map")
+    """changelevel to a known stock map, or host_workshop_map <id> for a workshop entry; audited, and saved
+    settings are re-applied afterwards."""
+    cmd, m = map_command(target)
+    out = _send_map_command(req, cmd)
+    schedule_reapply(cmd)
+    return {"ok": True, "output": out, "map": m["name"], "command": cmd, "workshop_id": m["workshop_id"]}
+
+
+def _send_map_command(req, cmd, detail=""):
     try:
-        out = rcon("changelevel " + target)
+        out = rcon(cmd)
     except RconError as exc:
-        audit(req.email, "changelevel " + target, False, str(exc))
+        audit(req.email, cmd, False, str(exc))
         raise
-    audit(req.email, "changelevel " + target, True)
+    audit(req.email, cmd, True, detail)
     _cache.pop("state", None)
-    schedule_reapply("changelevel " + target)
-    return {"ok": True, "output": out, "map": target}
+    return out
 
 
 @route("POST", "/api/mode", "operator")
@@ -2137,25 +2524,85 @@ def api_mode(req):
     return switch_mode(req, req.body.get("mode"), bool(req.body.get("restart")))
 
 
+GMM_FAILED_RE = re.compile(r"unknown command|can't find mode|cannot find", re.I)
+GMM_MODE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ()_.\-]{0,63}$")
+
+
+def mode_switch_plan(target, mode, current):
+    """How to switch to console mode `target` given its catalog entry and the live map.
+    Returns {"via", "first", "map_cmd", "map", "reason"}: `first` is sent first; `map_cmd` (if any) after it."""
+    maps = (mode or {}).get("maps") or []
+    exec_cmd = "exec " + target + ".cfg"
+    if current and any(map_matches(current, m) for m in maps):
+        return {"via": "cfg", "first": exec_cmd, "map_cmd": None, "map": None,
+                "reason": "current map %s is in the mode's map group" % current}
+    default = (mode or {}).get("default_map")
+    if not default:
+        return {"via": "cfg", "first": exec_cmd, "map_cmd": None, "map": None,
+                "reason": "no map group found for this mode"}
+    if default["kind"] == "workshop":
+        map_cmd = "host_workshop_map " + default["workshop_id"]
+    else:
+        map_cmd = "changelevel " + default["name"]
+    gmm = (mode or {}).get("gmm")
+    if MODE_SWITCH_GMM and gmm:
+        # GameModeManager's css_mode runs the mode cfg and loads its default map itself (after Maps.Delay);
+        # sending our own map command too would load the map twice. A config basename avoids odd characters.
+        arg = '"%s"' % gmm if GMM_MODE_NAME_RE.match(gmm) else os.path.splitext(mode["cfg"])[0]
+        return {"via": "gmm", "first": "css_mode " + arg, "map_cmd": None, "map": default, "fallback": [exec_cmd, map_cmd],
+                "reason": "GameModeManager mode %s" % gmm}
+    return {"via": "cfg", "first": exec_cmd, "map_cmd": map_cmd, "map": default, "reason": "map from the mode's group"}
+
+
 def switch_mode(req, target, restart):
-    """exec <mode>.cfg for a known mode, remember it, optionally restart the round."""
+    """Switch to a known mode: apply its cfg and load a map from its group (GameModeManager's css_mode when it
+    knows the mode, else exec <mode>.cfg + changelevel/host_workshop_map). If the live map is already in the
+    mode's group the map is kept and `restart` restarts the round as before. Commands go one per RCON call."""
     target = str(target or "").strip()
     if target not in set(cached("modes", 60, list_modes)):
         raise ApiError(400, "unknown mode")
     try:
-        out = rcon("exec " + target + ".cfg")
+        current = server_state().get("map")
+    except RconError:
+        current = None
+    plan = mode_switch_plan(target, catalog_mode(target), current)
+    sent = [plan["first"]]
+    try:
+        out = rcon(plan["first"])
     except RconError as exc:
-        audit(req.email, "mode " + target, False, str(exc))
+        audit(req.email, "mode " + target, False, "%s: %s" % (plan["first"], exc))
         raise
+    if plan["via"] == "gmm" and GMM_FAILED_RE.search(out or ""):
+        # GameModeManager isn't loaded or doesn't know the mode: do it ourselves.
+        audit(req.email, "mode " + target, False, "%s: %s" % (plan["first"], (out or "").strip()[:120]))
+        plan.update(via="cfg", first=plan["fallback"][0], map_cmd=plan["fallback"][1],
+                    reason="GameModeManager did not take css_mode; exec + map command instead")
+        sent.append(plan["first"])
+        try:
+            out += "\n" + rcon(plan["first"])
+        except RconError as exc:
+            audit(req.email, "mode " + target, False, "%s: %s" % (plan["first"], exc))
+            raise
     set_mode(target)
-    audit(req.email, "mode " + target, True)
+    m = plan["map"]
+    audit(req.email, "mode " + target, True, "%s; %s%s" % (plan["first"], plan["reason"],
+                                                          ("; map " + m["name"]) if m else ""))
     _cache.pop("cvars", None)
+    _cache.pop("state", None)
+    if plan["map_cmd"]:
+        sent.append(plan["map_cmd"])
+        out += "\n" + _send_map_command(req, plan["map_cmd"], "mode " + target)
     schedule_reapply("mode " + target)
-    if restart:
+    restarted = False
+    if restart and m is None:
         rs = try_rcon("mp_restartgame 1")
+        sent.append("mp_restartgame 1")
         out += "\n" + rs
-        audit(req.email, "mp_restartgame 1", not rs.startswith("(rcon unavailable"), "after mode " + target)
-    return {"ok": True, "output": out, "mode": target, "restarted": bool(restart)}
+        restarted = not rs.startswith("(rcon unavailable")
+        audit(req.email, "mp_restartgame 1", restarted, "after mode " + target)
+    return {"ok": True, "output": out, "mode": target, "restarted": restarted, "via": plan["via"],
+            "commands": sent, "map": m["name"] if m else None, "workshop_id": m["workshop_id"] if m else None,
+            "map_changed": m is not None, "reason": plan["reason"]}
 
 
 @route("POST", "/api/cvars", "operator")
@@ -2222,6 +2669,7 @@ def api_addmap(req):
         with open(FAV_FILE, "w", encoding="utf-8") as f:
             json.dump(sorted(set(extra + [name])), f, indent=2)
         _cache.pop("maps", None)
+        _cache.pop("mapcat", None)
     audit(req.email, "add map " + name, True)
     return {"ok": True, "map": name, "note": "added to list; it must exist on disk to load"}
 
@@ -2240,6 +2688,7 @@ def api_maps_upload(req):
         raise ApiError(409, "%s already exists; tick overwrite to replace it" % fn)
     write_bytes(dst, data)
     _cache.pop("maps", None)
+    _cache.pop("mapcat", None)
     audit(req.email, "upload map " + fn, True, "%d bytes" % len(data))
     return {"ok": True, "path": dst, "size": len(data), "map": os.path.splitext(fn)[0]}
 
@@ -2280,12 +2729,15 @@ def _p(name, ptype, label, **extra):
 PRESETS = (
     # group, id, label, role, params, command preview, help
     ("Map", "map_change", "Change map", "operator", (_p("map", "map", "Map"),), "changelevel {map}",
-     "Moves everyone to the map. Saved settings are re-applied afterwards."),
+     "Moves everyone to the map (workshop entries use host_workshop_map <id>). Saved settings are re-applied "
+     "afterwards."),
     ("Map", "map_workshop", "Load workshop map", "operator", (_p("id", "workshop", "Workshop ID"),),
      "host_workshop_map {id}", "Server downloads the map and switches (needs a Steam Web API key)."),
     ("Mode", "mode_switch", "Switch game mode", "operator",
-     (_p("mode", "mode", "Mode"), _p("restart", "bool", "Restart the round after switching", default=True)),
-     "exec {mode}.cfg ; mp_restartgame 1", "Same as a tile on the Modes tab."),
+     (_p("mode", "mode", "Mode"), _p("restart", "bool", "Restart the round if the map stays", default=True)),
+     "exec {mode}.cfg + a map from its group",
+     "Same as a tile on the Modes tab: GameModeManager modes use css_mode (cfg + default map); others exec the cfg "
+     "and load the group's first map. The map is kept if it is already in the mode's group."),
     ("Restart", "restart_round", "Restart round / match", "operator",
      (_p("seconds", "int", "Delay (s)", min=1, max=60, default=3),), "mp_restartgame {seconds}",
      "Resets scores and money after the delay."),
@@ -2385,10 +2837,10 @@ def run_preset(req, preset_id, raw_args):
     a = preset_args(params, raw_args)
     if pid == "map_change":
         r = change_map(req, a["map"])
-        return {"ok": True, "preset": pid, "command": "changelevel " + r["map"], "output": r["output"]}
+        return {"ok": True, "preset": pid, "command": r["command"], "output": r["output"]}
     if pid == "mode_switch":
         r = switch_mode(req, a["mode"], a["restart"])
-        return {"ok": True, "preset": pid, "command": "exec %s.cfg" % r["mode"], "output": r["output"]}
+        return {"ok": True, "preset": pid, "command": " ; ".join(r["commands"]), "output": r["output"]}
     if pid in ("ban", "unban"):
         r = ban_change(req, "add" if pid == "ban" else "remove", a["target"], a.get("minutes", 0))
         return {"ok": True, "preset": pid, "command": pid + " " + a["target"], "output": r["output"]}

@@ -53,7 +53,8 @@ class FakeServer:
             self.map = words[1]
             return ""
         if head in ("exec", "css_plugins", "say", "kickid", "banid", "writeid", "mp_restartgame", "mp_warmup_end",
-                    "mp_warmup_start", "bot_add_t", "bot_add_ct", "bot_kick", "meta", "host_workshop_map"):
+                    "mp_warmup_start", "bot_add_t", "bot_add_ct", "bot_kick", "meta", "host_workshop_map",
+                    "css_mode", "css_map"):
             return "" if head != "exec" else "Executing %s" % (words[1] if len(words) > 1 else "")
         if re.fullmatch(r"[A-Za-z0-9_]+", head):
             if len(words) == 1:

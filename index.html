@@ -86,6 +86,13 @@ pre.out:empty{display:none}
 .cvf .help{grid-column:1/-1;margin:0}.cvf.dirty .lab::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--warn);margin-right:7px;vertical-align:1px}
 .cvf.dirty input,.cvf.dirty select{border-color:var(--warn)}input:invalid{border-color:var(--bad)!important}
 .tog{display:flex;align-items:center;gap:8px;justify-content:flex-end;font-size:12.5px;color:var(--tx2)}.tog input{width:18px;height:18px;accent-color:var(--ok)}
+/* maps by mode */
+details.mg{border:1px solid var(--line);border-radius:10px;margin-bottom:6px;background:#0d131b}
+details.mg>summary{cursor:pointer;padding:8px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;list-style:none}
+details.mg>summary::-webkit-details-marker{display:none}
+details.mg>summary::before{content:"\25B8";color:var(--tx3);transition:transform .15s}details.mg[open]>summary::before{transform:rotate(90deg)}
+details.mg.cur{border-color:#3fcf7f66}details.mg table{margin:0 0 6px}
+tr.curmap td{color:var(--ok)}
 /* maps upload */
 .drop{display:block;border:2px dashed var(--line2);border-radius:12px;padding:26px 16px;text-align:center;cursor:pointer;background:#0b1118;transition:border-color .15s,background .15s}
 .drop:hover,.drop.over{border-color:var(--acc);background:#10203a}.drop>b{display:block;font-size:15px;margin-bottom:4px;color:#fff}
@@ -147,8 +154,8 @@ footer{max-width:1500px;margin:0 auto;padding:0 18px 22px;color:var(--tx3);font-
 
 <section class="tab" data-tab="Modes"><div class="card">
   <h2>Game mode <span class="tag ok" id="modeNow">-</span><span class="spacer"></span>
-    <label class="tog" data-role="operator" style="text-transform:none;letter-spacing:0"><input type="checkbox" id="modeRestart" checked> restart the round after switching</label></h2>
-  <div class="help">Click a tile to switch. It runs <code>exec &lt;mode&gt;.cfg</code> on the live server. Modes are cfg files in <code>csgo/cfg</code> that have a matching <code>&lt;mode&gt;_settings.cfg</code>; unrecognised ones show under their file name. Operators and the owner can switch modes.</div>
+    <label class="tog" data-role="operator" style="text-transform:none;letter-spacing:0"><input type="checkbox" id="modeRestart" checked> restart the round if the map stays</label></h2>
+  <div class="help">Click a tile to switch. The mode's cfg is applied and a map from its map group is loaded: modes GameModeManager knows go through <code>css_mode "&lt;name&gt;"</code> (it runs the cfg and loads the mode's default map after its countdown); others run <code>exec &lt;mode&gt;.cfg</code> and then <code>changelevel</code> / <code>host_workshop_map</code> with the group's first map. If the current map is already in the mode's group the map stays and the restart option applies. Modes are cfg files in <code>csgo/cfg</code> that have a matching <code>&lt;mode&gt;_settings.cfg</code>. Operators and the owner can switch modes.</div>
   <div class="tiles" id="modes"></div>
 </div></section>
 
@@ -181,7 +188,7 @@ footer{max-width:1500px;margin:0 auto;padding:0 18px 22px;color:var(--tx3);font-
 <section class="tab" data-tab="Maps"><div class="grid">
   <div class="card s4">
     <h2>Change map</h2>
-    <div class="help">Lists maps the server reports (<code>maps *</code>), map files on disk, and names you added.</div>
+    <div class="help">Lists maps the server reports (<code>maps *</code>), map files on disk, names you added and the workshop maps of the map groups (<code>host_workshop_map</code>). Non-playable files (<code>*_vanity</code>, <code>workshop_preview_*</code>, …) are hidden.</div>
     <select id="mapSel" size="12" style="height:auto"></select>
     <div class="row" style="margin-top:8px"><input id="mapFilter" placeholder="Filter maps"><button id="btnMap" data-role="operator">Change map</button></div>
   </div>
@@ -208,7 +215,14 @@ footer{max-width:1500px;margin:0 auto;padding:0 18px 22px;color:var(--tx3);font-
     <pre class="out" id="mapOut"></pre>
   </div>
   <div class="card s12">
-    <h2>Installed maps <span class="tag" id="instCount">0</span><span class="spacer"></span><span class="help m" id="instDir" style="margin:0;text-transform:none;letter-spacing:0"></span></h2>
+    <h2>Maps by mode <span class="tag" id="mgCount">0</span><span class="spacer"></span><input id="mgFilter" placeholder="Filter modes or maps" style="width:220px;text-transform:none;letter-spacing:0"></h2>
+    <div class="help" id="mgHelp">Map groups from <code>gamemodes_server.txt</code>, matched to modes through GameModeManager's config (or <code>mg_&lt;mode&gt;</code>). Stock maps change with <code>changelevel</code>, workshop maps with <code>host_workshop_map &lt;id&gt;</code>.</div>
+    <div class="help hidden" id="mgErr" style="color:var(--bad)"></div>
+    <div id="mapModes"></div>
+  </div>
+  <div class="card s12">
+    <h2>Installed files <span class="tag" id="instCount">0</span><span class="spacer"></span><span class="help m" id="instDir" style="margin:0;text-transform:none;letter-spacing:0"></span></h2>
+    <div class="help" id="instHidden"></div>
     <div class="scroll"><table><thead><tr><th>Name</th><th>File</th><th>Size</th><th>Modified</th><th></th></tr></thead><tbody id="installed"></tbody></table></div>
   </div>
 </div></section>
@@ -350,12 +364,16 @@ var MODE_INFO={comp:['Competitive','5v5, full economy, MR12 with halftime.'],com
   battle:['Battle Royale','Last player standing with loot.'],br:['Battle Royale','Last player standing with loot.']};
 function modeInfo(m){var k=m.toLowerCase(),i=MODE_INFO[k];if(i)return i;
   if(/^valve[-_]/.test(k))return['Valve defaults: '+m.replace(/^valve[-_]/i,'').replace(/[-_]/g,' '),'Stock Valve gamemode settings.'];return[m,'Custom cfg']}
-function loadModes(){api('/api/modes').then(function(r){var admin=can('operator');setText('modeNow',r.current?modeInfo(r.current)[0]:'none');
-  fill('modes',r.modes.length?r.modes.map(function(m){var i=modeInfo(m),on=m===r.current;
+function modeSwitchText(m,g,rs){var how=g&&g.gmm?'Runs css_mode "'+g.gmm+'" (GameModeManager applies '+m+'.cfg':'Runs exec '+m+'.cfg';
+  if(!g||!g.count)return how+(g&&g.gmm?')':'')+'. No map group found, so the map stays'+(rs?' and the round restarts (mp_restartgame 1).':'.');
+  var map=g.default_map+(g.default_workshop_id?' (workshop '+g.default_workshop_id+')':'');
+  return how+(g.gmm?' and loads '+map+' after its countdown)':', then loads '+map)+'. Map group: '+g.groups.join(', ')+' ('+g.count+' maps). If the current map is already in that group it stays'+(rs?' and the round restarts.':'.')}
+function loadModes(){api('/api/modes').then(function(r){var admin=can('operator'),info=r.maps||{};setText('modeNow',r.current?modeInfo(r.current)[0]:'none');
+  fill('modes',r.modes.length?r.modes.map(function(m){var i=modeInfo(m),on=m===r.current,g=info[m];
     var t=h('button',{class:'tile'+(on?' on':''),title:admin?'Switch to '+i[0]:'Owner only',onclick:function(){var b=this,rs=$('modeRestart').checked;
-      ask('Switch to '+i[0]+'?','Runs exec '+m+'.cfg on the live server'+(rs?', then restarts the round (mp_restartgame 1).':'. The current round keeps going.'),{ok:'Switch mode'}).then(function(ok){
-        if(ok)act(b,api('/api/mode',{mode:m,restart:rs}),null,'Mode → '+i[0]+(rs?' (round restarted)':'')).then(function(){loadModes();S.cvf={};tick()})})}},
-      [h('b',{text:i[0]}),h('span',{class:'d',text:i[1]}),h('code',{text:m+'.cfg'})]);if(!admin||on)t.disabled=true;return t})
+      ask('Switch to '+i[0]+'?',modeSwitchText(m,g,rs),{ok:'Switch mode'}).then(function(ok){
+        if(ok)act(b,api('/api/mode',{mode:m,restart:rs}),null,'Mode → '+i[0]).then(function(x){if(x)toast(x.map?'Loading '+x.map+(x.via==='gmm'?' (GameModeManager countdown)':''):(x.restarted?'Map kept, round restarted':'Map kept'));loadModes();S.cvf={};tick()})})}},
+      [h('b',{text:i[0]}),h('span',{class:'d',text:i[1]}),h('code',{text:m+'.cfg'+(g&&g.count?' · '+g.count+' maps':'')})]);if(!admin||on)t.disabled=true;return t})
     :[h('div',{class:'empty',text:'No modes found in csgo/cfg'})])}).catch(function(e){toast(e.message,true)})}
 function chart(id,pts,o){var W=600,H=150,box=$(id),t0=o.t0,t1=o.t1,max=Math.max(o.max||1,1);function X(t){return (t-t0)/(t1-t0)*W}function Y(v){return H-14-v/max*(H-24)}
   var segs=[],cur=[];pts.forEach(function(p,i){var gap=i&&p.ts-pts[i-1].ts>o.gap;if((!p.up&&o.gaps)||gap){if(cur.length)segs.push(cur);cur=[]}if(p.up||!o.gaps)cur.push(p)});if(cur.length)segs.push(cur);
@@ -392,8 +410,8 @@ function presetOpen(p,btn){if(!p.params.length){if(!PRESET_RISKY.test(p.id))retu
   var fields=p.params.map(function(q){var inp;
     if(q.type==='bool'){inp=h('input',{type:'checkbox'});inp.checked=q.default!==false;get[q.name]=function(){return inp.checked};inp.onchange=upd;return h('label',{class:'tog',style:'justify-content:flex-start'},[inp,q.label])}
     if(q.type==='map'||q.type==='mode'){inp=h('select',{},[h('option',{value:'',text:'loading…'})]);get[q.name]=function(){return inp.value};inp.onchange=upd;
-      api(q.type==='map'?'/api/maps':'/api/modes').then(function(r){var list=q.type==='map'?r.maps:r.modes,cur=q.type==='map'?r.current:r.current;
-        inp.textContent='';list.forEach(function(m){var o=h('option',{value:m,text:m+(m===cur?'  (current)':'')});if(m===cur)o.selected=true;inp.appendChild(o)});upd()}).catch(function(e){toast(e.message,true)})}
+      api(q.type==='map'?'/api/maps':'/api/modes').then(function(r){var list=q.type==='map'?mapOptions(r):r.modes.map(function(m){return{value:m,text:m}}),cur=r.current;
+        inp.textContent='';list.forEach(function(m){var on=m.value===cur||m.name===cur,o=h('option',{value:m.value,text:m.text+(on?'  (current)':'')});if(on)o.selected=true;inp.appendChild(o)});upd()}).catch(function(e){toast(e.message,true)})}
     else{inp=h('input',{type:q.type==='int'?'number':'text',min:q.min,max:q.max,value:q.default!=null?q.default:'',placeholder:q.optional?'optional':({userid:'#12 or STEAM_1:0:123',target:'STEAM_1:0:123, 7656119… or IPv4',workshop:'e.g. 3070290240'}[q.type]||'')});
       get[q.name]=function(){return inp.value.trim()};inp.oninput=upd}
     return h('div',{},[h('label',{class:'f',text:q.label}),inp])});
@@ -439,12 +457,36 @@ function renderPlayers(ps){S.players=ps;setText('pc',ps.length);
   fill('players',ps.length?S.prows.map(function(r){return r.tr}):[h('tr',{},[h('td',{colspan:8,class:'empty',text:'Nobody connected'})])])}
 
 /* ---------- maps ---------- */
-function renderMapSel(){var f=$('mapFilter').value.toLowerCase();fill('mapSel',S.maps.filter(function(m){return m.toLowerCase().indexOf(f)>=0}).map(function(m){var o=h('option',{value:m,text:m+(m===S.curMap?'  (current)':'')});if(m===S.curMap)o.selected=true;return o}))}
-function loadMaps(){api('/api/maps').then(function(r){S.maps=r.maps;S.curMap=r.current;renderMapSel()}).catch(function(e){toast(e.message,true)});
+function mapOptions(r){return r.maps.map(function(m){return{value:m,text:m,name:m}}).concat((r.workshop||[]).map(function(w){return{value:w.entry,text:w.name+' · workshop '+w.workshop_id,name:w.name}}))}
+function renderMapSel(){var f=$('mapFilter').value.toLowerCase();fill('mapSel',S.maps.filter(function(m){return m.text.toLowerCase().indexOf(f)>=0}).map(function(m){var on=m.name===S.curMap,o=h('option',{value:m.value,text:m.text+(on?'  (current)':'')});if(on)o.selected=true;return o}))}
+function isCur(m){var c=String(S.curMap||'').toLowerCase();return !!c&&(c===m.name.toLowerCase()||c===m.entry.toLowerCase()||c===m.workshop_id)}
+function mapRow(m){var cur=isCur(m);return h('tr',{class:cur?'curmap':''},[h('td',{},[m.display,m.display!==m.name?h('span',{class:'m',style:'margin-left:6px;color:var(--tx2)',text:m.name}):null,cur?h('span',{class:'tag ok',style:'margin-left:6px',text:'current'}):null]),
+  h('td',{},m.kind==='workshop'?[h('span',{class:'tag',text:'workshop'}),' ',h('a',{class:'m',href:'https://steamcommunity.com/sharedfiles/filedetails/?id='+m.workshop_id,target:'_blank',rel:'noopener',text:m.workshop_id})]
+    :[h('span',{class:'tag'+(m.installed?' ok':''),title:m.installed?'File in csgo/maps':'Not in csgo/maps (may be inside a VPK or the base game)',text:m.installed?'stock · on disk':'stock'})]),
+  h('td',{class:'m',text:m.group||''}),h('td',{},can('operator')&&!cur?[h('button',{class:'ghost sm',text:'Change to',onclick:function(){changeMap(this,m.entry,m.kind==='workshop'?m.name+' (workshop '+m.workshop_id+')':m.name)}})]:[])])}
+function renderMapModes(){var f=$('mgFilter').value.toLowerCase().trim(),modes=S.mapModes||[],shown=0;
+  fill('mapModes',modes.map(function(md){var hit=!f||(md.name+' '+(md.id||'')+' '+md.cfg+' '+md.groups.join(' ')).toLowerCase().indexOf(f)>=0;
+    var maps=hit?md.maps:md.maps.filter(function(m){return (m.display+' '+m.name+' '+(m.workshop_id||'')).toLowerCase().indexOf(f)>=0});if(!hit&&!maps.length)return null;shown++;
+    var cur=md.id&&md.id===S.curMode,d=md.default_map;
+    var el=h('details',{class:'mg'+(cur?' cur':'')},[h('summary',{},[h('b',{text:md.name}),cur?h('span',{class:'tag ok',text:'active mode'}):null,h('span',{class:'tag',text:md.maps.length+' maps'}),
+      h('code',{text:md.cfg}),md.groups.length?h('span',{class:'help m',style:'margin:0',text:md.groups.join(', ')}):h('span',{class:'tag bad',text:'no map group'+(md.missing_groups.length?' ('+md.missing_groups.join(', ')+' missing)':'')}),
+      d?h('span',{class:'help',style:'margin:0',text:'default: '+d.name+(d.workshop_id?' ('+d.workshop_id+')':'')}):null,md.gmm?null:h('span',{class:'help',style:'margin:0',title:'Not in GameModeManager\'s mode list; matched by '+(md.source||'nothing'),text:'· not in GameModeManager'}),
+      md.switchable?null:h('span',{class:'help',style:'margin:0',title:'No '+md.cfg.replace(/\.cfg$/,'')+'_settings.cfg, so it is not a tile on the Modes tab',text:'· GameModeManager only'})]),
+      h('div',{class:'scroll'},[h('table',{},[h('thead',{},[h('tr',{},[h('th',{text:'Map'}),h('th',{text:'Type / workshop ID'}),h('th',{text:'Group'}),h('th',{})])]),
+        h('tbody',{},maps.length?maps.map(mapRow):[h('tr',{},[h('td',{colspan:4,class:'empty',text:'No maps'})])])])])]);
+    if(f||cur)el.open=true;return el}).filter(Boolean));
+  if(!shown)fill('mapModes',[h('div',{class:'empty',text:modes.length?'Nothing matches':'No modes found'})])}
+function loadMaps(){api('/api/maps').then(function(r){S.maps=mapOptions(r);S.curMap=r.current;renderMapSel();renderMapModes()}).catch(function(e){toast(e.message,true)});
   api('/api/maps/installed').then(function(r){S.mapMax=r.max_upload||S.mapMax;S.mapExts=r.extensions||S.mapExts;setText('mapMax',bytes(S.mapMax));setText('mapExts',S.mapExts.join(' '));
-    setText('instCount',r.maps.length);setText('instDir',r.dir);
-    fill('installed',r.maps.length?r.maps.map(function(m){return h('tr',{},[h('td',{text:m.name}),h('td',{class:'m',text:m.file}),h('td',{text:bytes(m.size)}),h('td',{text:when(m.mtime)}),
-    h('td',{},can('operator')?[h('button',{class:'ghost sm',text:'Change to',onclick:function(){changeMap(this,m.name)}})]:[])])}):[h('tr',{},[h('td',{colspan:5,class:'empty',text:'No map files in '+r.dir})])])}).catch(function(){})}
+    S.mapModes=r.modes||[];S.curMode=r.current_mode;setText('mgCount',S.mapModes.length+' modes');
+    var err=[r.mapgroups_error,r.gmm_error?'GameModeManager config ('+r.gmm_config+'): '+r.gmm_error:null].filter(Boolean).join(' · ');setText('mgErr',err);$('mgErr').classList.toggle('hidden',!err);
+    renderMapModes();
+    var extra=r.extra||[];setText('instCount',r.maps.length+extra.length);setText('instDir',r.dir);
+    setText('instHidden',(r.hidden||[]).length?'Hidden (not playable): '+r.hidden.join(', ')+'. Patterns: '+(r.hide_patterns||[]).join(', ')+' (MAP_HIDE).':'');
+    var rows=r.maps.map(function(m){return h('tr',{},[h('td',{text:m.name}),h('td',{class:'m',text:m.file}),h('td',{text:bytes(m.size)}),h('td',{text:when(m.mtime)}),
+      h('td',{},can('operator')?[h('button',{class:'ghost sm',text:'Change to',onclick:function(){changeMap(this,m.name)}})]:[])])}).concat(extra.map(function(n){return h('tr',{},[h('td',{text:n}),h('td',{class:'help',text:'added name (no file)'}),h('td',{}),h('td',{}),
+      h('td',{},can('operator')?[h('button',{class:'ghost sm',text:'Change to',onclick:function(){changeMap(this,n)}})]:[])])}));
+    fill('installed',rows.length?rows:[h('tr',{},[h('td',{colspan:5,class:'empty',text:'No map files in '+r.dir})])])}).catch(function(){})}
 S.mapMax=64*1048576;S.mapExts=['.vpk','.bsp'];
 function pickMap(f){$('mapDone').classList.add('hidden');setText('mapProg','');if(!f){S.mapFile=null;return setText('mapChosen','No file chosen')}
   var ext=(f.name.match(/\.[^.]+$/)||[''])[0].toLowerCase();
@@ -463,7 +505,8 @@ function uploadMap(btn){var f=S.mapFile;if(!f)return toast('Choose or drop a '+S
     .then(function(r){setText('mapProg','Saved '+r.path+' ('+bytes(r.size)+').');setText('mapDoneName',r.map);S.upMap=r.map;$('mapDone').classList.remove('hidden');toast('Map uploaded: '+r.map);
       S.mapFile=null;$('mapFile').value='';setText('mapChosen','No file chosen');loadMaps()})
     .catch(function(e){setText('mapProg','Upload failed: '+e.message);toast(e.message,true)}))}
-function changeMap(btn,m){if(!m)return;ask('Change map to '+m+'?','Every player is moved to the new map.',{ok:'Change map'}).then(function(ok){if(ok)act(btn,api('/api/map',{map:m}),null,'Map → '+m).then(function(){setTimeout(loadMaps,3000)})})}
+function changeMap(btn,m,label){if(!m)return;label=label||m;var ws=/^(workshop\/)?\d+/.test(m);
+  ask('Change map to '+label+'?','Every player is moved to the new map'+(ws?' (host_workshop_map; the server downloads it first if needed).':'.'),{ok:'Change map'}).then(function(ok){if(ok)act(btn,api('/api/map',{map:m}),null,'Map → '+label).then(function(){setTimeout(loadMaps,3000)})})}
 
 /* ---------- settings (cvars) ---------- */
 function cvStr(it,v){return v==null?'':it.type==='bool'?(v?'1':'0'):String(v)}
@@ -615,7 +658,7 @@ document.querySelectorAll('[data-act]').forEach(function(b){b.onclick=function()
 $('cmdForm').onsubmit=function(e){e.preventDefault();var c=$('cmd').value.trim();$('cmd').value='';run(c)};
 $('cmd').onkeydown=function(e){if(e.key==='ArrowUp'&&S.hi>0){$('cmd').value=S.hist[--S.hi];e.preventDefault()}else if(e.key==='ArrowDown'){S.hi=Math.min(S.hist.length,S.hi+1);$('cmd').value=S.hist[S.hi]||''}};
 $('btnClear').onclick=function(){$('log').textContent=''};
-$('mapFilter').oninput=renderMapSel;$('btnMap').onclick=function(){changeMap(this,$('mapSel').value)};$('mapSel').ondblclick=function(){if(can('operator'))changeMap($('btnMap'),$('mapSel').value)};
+$('mapFilter').oninput=renderMapSel;$('mgFilter').oninput=renderMapModes;$('btnMap').onclick=function(){changeMap(this,$('mapSel').value)};$('mapSel').ondblclick=function(){if(can('operator'))changeMap($('btnMap'),$('mapSel').value)};
 $('btnAddMap').onclick=function(){var v=$('newMap').value.trim();if(v)act(this,api('/api/addmap',{map:v}),'mapOut','Added '+v).then(function(r){if(r){$('newMap').value='';loadMaps()}})};
 $('btnWs').onclick=function(){var v=$('wsId').value.trim(),b=this;if(!/^\d+$/.test(v))return toast('Workshop IDs are numbers only',true);
   ask('Load workshop map '+v+'?','The server downloads it and changes map right away, so everyone is moved.',{ok:'Load map'}).then(function(ok){if(ok)act(b,api('/api/addmap',{map:v}),'wsOut','Workshop map requested')})};

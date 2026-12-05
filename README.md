@@ -33,8 +33,16 @@ is listed read-only with its per-mode values and a live read button. Tick **save
 stored in `DATA_DIR/settings.json` (for all modes or just the current one) and sent again after
 a map change, mode switch or server restart.
 
-**Maps** - pick any installed map and switch, plus three documented ways to add more
-(installed, Steam Workshop ID, direct `.vpk`/`.bsp` upload).
+**Modes** - one tile per mode cfg. Switching applies the mode's cfg **and** loads a map from
+the mode's map group (see *Modes and map groups*); if the current map is already in that group
+the map stays and the round can be restarted instead.
+
+**Maps** - maps grouped by mode from the server's map groups (`gamemodes_server.txt`), each with
+its name and, for workshop maps, the workshop ID; *Change to* runs `changelevel <map>` for stock
+maps and `host_workshop_map <id>` for workshop maps. Map files on disk and names you added are
+listed under *Installed files*. Non-playable files (`*_vanity`, `workshop_preview_*`,
+`lobby_mapveto`, `graphics_settings`) are hidden everywhere maps are listed. Three documented
+ways to add more (installed, Steam Workshop ID, direct `.vpk`/`.bsp` upload).
 
 **Mods / plugins** - list CounterStrikeSharp plugins with their live load state from
 `css_plugins list`, understand the kus/cs2-modded-server layout (`plugins/` loads on every map,
@@ -99,6 +107,10 @@ docker compose up -d
 | `DATA_DIR` | `/data` | Users, audit log, metrics, saved settings, backups, trash, blacklist |
 | `CSGO_DIR` | `/csgo` | The server's `csgo` directory (maps, cfg, addons) |
 | `TRUST_CF_ACCESS` | `0` | Set to `1` behind Cloudflare Access to trust its identity header |
+| `MAPGROUPS_FILE` | auto | Map group file; unset = GameModeManager's `MapGroupFile` (relative to `CSGO_DIR`), else `$CSGO_DIR/gamemodes_server.txt` |
+| `GMM_CONFIG` | auto | GameModeManager config; unset = `$CSGO_DIR/addons/counterstrikesharp/configs/plugins/GameModeManager/GameModeManager.json` |
+| `MAP_HIDE` | `*_vanity,workshop_preview_*,lobby_mapveto,graphics_settings` | Comma-separated, case-insensitive globs on map names that are never listed or loaded |
+| `MODE_SWITCH_GMM` | `1` | `1`: switch modes GameModeManager knows with `css_mode "<name>"`; `0`: always `exec <mode>.cfg` + a map command from the console |
 | `CONSOLE_LOG` | auto | CS2 console log to read SteamIDs from; unset = first of `/cs2log/qconsole.log`, `$CSGO_DIR/qconsole.log`, `$CSGO_DIR/console.log` |
 
 ### Volumes
@@ -191,6 +203,31 @@ docker exec cs2-console python3 -c "import sys;sys.path.insert(0,'/app');import 
 
 The word filter ships empty: `DATA_DIR/blacklist.txt` starts with a comment line only, one
 term per line afterwards. Admins can edit it from the UI.
+
+## Modes and map groups
+
+Map groups come from `gamemodes_server.txt` (Valve KeyValues: `"mapgroups" { "mg_x" { "maps" {
+"de_dust2" "" "workshop/3070253400/aim_redline_fp" "" } } }`). A mode's group is found, in order:
+
+1. **GameModeManager** - its config lists each mode's `Name`, `Config`, `DefaultMap` and
+   `MapGroups`. A console mode matches an entry whose `Config` is `<mode>.cfg`
+   (case-insensitive) or whose `Name` is set by the mode cfg's `css_gamemode "<Name>"` line
+   (so `practice.cfg` is *Practice Mode*, whose config is the `prac.cfg` alias).
+2. **`mg_<mode>`** - a group named after the cfg (`-` and `_` are treated alike).
+3. **The cfg's `// mapgroup mg_x` line** (the kus/cs2-modded-server convention).
+
+Switching mode (tile, `mode_switch` preset or `POST /api/mode`), one RCON command at a time:
+
+| Situation | Commands |
+| --- | --- |
+| Current map is in the mode's group | `exec <mode>.cfg` (+ `mp_restartgame 1` if *restart* is ticked) |
+| GameModeManager knows the mode | `css_mode "<Name>"` - GMM runs the cfg and loads the mode's `DefaultMap` (or a random group map) after its countdown (`Maps.Delay`). The console sends no second map command, which would load the map twice. If the reply says the command or mode is unknown it falls back to the next row. |
+| Otherwise | `exec <mode>.cfg`, then `changelevel <map>` or `host_workshop_map <id>` with the GMM default map, else the group's first map |
+| No map group found | `exec <mode>.cfg` (+ optional restart), as before |
+
+The mode is recorded for saved settings either way, and saved settings are re-applied after
+the map change. GameModeManager modes without a `<mode>_settings.cfg` (e.g. *Casual*) are
+shown on the Maps tab but are not tiles.
 
 ## Adding maps
 
