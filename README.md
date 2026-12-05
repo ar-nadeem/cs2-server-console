@@ -20,7 +20,9 @@ permanent) straight from the row.
 
 **Settings** - grouped live ConVar editor (warmup, round, buy and freeze timers, match
 length, overtime, team balance, bots) read from the running server and applied with an
-allowlist so nothing dangerous can be written.
+allowlist so nothing dangerous can be written. Tick **save** when applying and the values are
+stored in `DATA_DIR/settings.json` (for all modes or just the current one) and sent again after
+a map change, mode switch or server restart.
 
 **Maps** - pick any installed map and switch, plus three documented ways to add more
 (installed, Steam Workshop ID, direct `.vpk`/`.bsp` upload).
@@ -80,7 +82,7 @@ docker compose up -d
 | `ADMIN_PASSWORD` | - | Password for that admin |
 | `SESSION_SECRET` | random | Cookie signing key; set it so sessions survive restarts |
 | `PORT` / `BIND` | `8088` / `0.0.0.0` | Where the web UI listens |
-| `DATA_DIR` | `/data` | Users, audit log, metrics, backups, trash, blacklist |
+| `DATA_DIR` | `/data` | Users, audit log, metrics, saved settings, backups, trash, blacklist |
 | `CSGO_DIR` | `/csgo` | The server's `csgo` directory (maps, cfg, addons) |
 | `TRUST_CF_ACCESS` | `0` | Set to `1` behind Cloudflare Access to trust its identity header |
 

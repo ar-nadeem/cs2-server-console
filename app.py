@@ -36,6 +36,7 @@ METRICS_FILE = os.path.join(DATA_DIR, "metrics.jsonl")
 BACKUP_DIR = os.path.join(DATA_DIR, "config-backups")
 TRASH_DIR = os.path.join(DATA_DIR, "plugin-trash")
 BLACKLIST_FILE = os.path.join(DATA_DIR, "blacklist.txt")
+SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 INDEX_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
 
 CFG_DIR = os.path.join(CSGO_DIR, "cfg")
@@ -284,9 +285,10 @@ def save_users(users):
 
 
 def bootstrap():
-    """Create data dirs and the first admin from ADMIN_EMAIL/ADMIN_PASSWORD."""
+    """Create data dirs, load saved settings and the first admin from ADMIN_EMAIL/ADMIN_PASSWORD."""
     for d in (DATA_DIR, BACKUP_DIR, TRASH_DIR):
         os.makedirs(d, exist_ok=True)
+    reload_settings()
     users = load_users()
     if not users:
         email = os.environ.get("ADMIN_EMAIL", "")
@@ -673,9 +675,14 @@ def parse_plugins(text):
 
 
 def server_state():
-    """Cached (1.2s) live server status."""
+    """Cached (1.2s) live server status. Also feeds map changes to the saved-settings reapplier."""
     def build():
-        info = parse_status(rcon("status"))
+        try:
+            info = parse_status(rcon("status"))
+        except RconError:
+            note_map(None)
+            raise
+        note_map(info.get("map"))
         info["mode"] = current_mode()
         info["maps"] = len(cached("maps", 45, list_maps))
         info["modes"] = len(list_modes())
@@ -1137,16 +1144,25 @@ def cvars_view(fresh=False):
         values = cached("cvars", CVAR_TTL, lambda: read_cvars(list(CVARS)))
     except RconError as exc:
         values, err = {}, str(exc)
+    saved = get_settings()["cvars"]
     groups = [{"name": g, "items": [dict({k: v for k, v in CVARS[it[0]].items() if k != "group"},
-                                         value=values.get(it[0])) for it in items]}
+                                         value=values.get(it[0]),
+                                         saved={sc: vals[it[0]] for sc, vals in saved.items() if it[0] in vals})
+                                    for it in items]}
               for g, items in CVAR_GROUPS]
-    return {"groups": groups, "ttl": CVAR_TTL, "error": err, "read_at": int(time.time())}
+    return {"groups": groups, "ttl": CVAR_TTL, "error": err, "read_at": int(time.time()), "mode": current_mode()}
 
 
-def apply_cvars(req, wanted):
-    """Validate every requested change first (all-or-nothing), then apply and audit each."""
+def apply_cvars(req, wanted, persist=False, scope=None):
+    """Validate every requested change first (all-or-nothing), then apply and audit each.
+
+    persist=True also stores the values in DATA_DIR/settings.json under `scope`
+    ("*" = all modes, or a mode name) so they are re-applied after restarts/map changes.
+    """
     if not isinstance(wanted, dict) or not wanted:
         raise ApiError(400, 'body must be {"set": {"cvar": value, ...}}')
+    if persist:
+        scope = settings_scope(scope)
     unknown = [str(k)[:64] for k in wanted if k not in CVARS]
     if unknown:
         audit(req.email, "cvars rejected", False, "not allowlisted: " + ", ".join(unknown[:10]))
@@ -1169,7 +1185,216 @@ def apply_cvars(req, wanted):
     applied = read_cvars([s["cvar"] for s, _ in plan])
     for r in results:
         r["value"] = applied.get(r["cvar"])
-    return {"ok": True, "applied": results, "values": applied}
+    saved = None
+    if persist:
+        keep = {s["cvar"]: arg for s, arg in plan if s["type"] != "action"}
+        if keep:
+            update_settings(lambda d: d["cvars"].setdefault(scope, {}).update(keep))
+            audit(req.email, "settings save", True, "%s: %s" % (scope, ", ".join(sorted(keep))))
+        saved = {"scope": scope, "cvars": sorted(keep)}
+    return {"ok": True, "applied": results, "values": applied, "persisted": saved}
+
+
+# ------------------------------------------------------------------ saved settings
+# DATA_DIR/settings.json:
+#   {"version": 1, "auto_apply": true, "cvars": {"*": {"mp_freezetime": "5"}, "deathmatch": {...}}}
+# "*" applies in every mode; a mode key applies on top while that mode is current.
+# Older/hand-written files are accepted: missing keys get defaults, a flat {"cvars": {name: value}}
+# is read as all-modes, unknown top-level keys are kept on save.
+SETTINGS_VERSION = 1
+ALL_MODES = "*"
+REAPPLY_DELAY = 15  # seconds after a map change, so the mode cfg's exec_after_map_start runs first
+SCOPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
+CVAR_NAME_RE = re.compile(r"^[A-Za-z0-9_.]{1,64}$")
+_settings_lock = threading.Lock()
+_settings = [None]
+_reapply = {"map": None, "timer": None, "last": None}
+_reapply_lock = threading.Lock()
+
+
+def default_settings():
+    return {"version": SETTINGS_VERSION, "auto_apply": True, "cvars": {}}
+
+
+def _clean_values(raw):
+    """{cvar: value-as-string}, dropping anything that is not a plain name -> scalar pair."""
+    out = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(k, str) and CVAR_NAME_RE.match(k) and isinstance(v, (str, int, float, bool)):
+                out[k] = str(int(v)) if isinstance(v, bool) else str(v)
+    return out
+
+
+def load_settings():
+    """Read settings.json, tolerating a missing, older or corrupt file (a corrupt one is moved aside)."""
+    data = default_settings()
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return data
+    except (OSError, ValueError) as exc:
+        raw, err = None, exc.__class__.__name__
+    else:
+        err = None if isinstance(raw, dict) else "not a JSON object"
+    if err:
+        aside = "%s.corrupt-%d" % (SETTINGS_FILE, int(time.time()))
+        try:
+            os.replace(SETTINGS_FILE, aside)
+        except OSError:
+            aside = "(could not move)"
+        print("settings.json unreadable (%s); using defaults, old file at %s" % (err, aside), flush=True)
+        return data
+    data.update({k: v for k, v in raw.items() if k not in ("cvars", "auto_apply", "version")})
+    data["auto_apply"] = bool(raw.get("auto_apply", True))
+    cv = raw.get("cvars")
+    if isinstance(cv, dict) and cv and not any(isinstance(v, dict) for v in cv.values()):
+        cv = {ALL_MODES: cv}  # flat, unscoped form
+    if isinstance(cv, dict):
+        for scope, vals in cv.items():
+            if scope == ALL_MODES or (isinstance(scope, str) and SCOPE_RE.match(scope)):
+                vals = _clean_values(vals)
+                if vals:
+                    data["cvars"][scope] = vals
+    return data
+
+
+def save_settings(data):
+    """Atomically write settings.json (temp file in the same dir, fsync, rename)."""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    out = dict(data, version=SETTINGS_VERSION)
+    out["cvars"] = {k: v for k, v in data.get("cvars", {}).items() if v}
+    tmp = "%s.tmp-%d-%d" % (SETTINGS_FILE, os.getpid(), threading.get_ident())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(out, f, indent=2, sort_keys=True)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, SETTINGS_FILE)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def reload_settings():
+    """Load settings.json into memory (called on start)."""
+    with _settings_lock:
+        _settings[0] = load_settings()
+        return json.loads(json.dumps(_settings[0]))
+
+
+def get_settings():
+    """A copy of the in-memory settings (loaded on first use)."""
+    with _settings_lock:
+        if _settings[0] is None:
+            _settings[0] = load_settings()
+        return json.loads(json.dumps(_settings[0]))
+
+
+def update_settings(change):
+    """Apply change(copy) under the lock, save to disk, then swap it in. Returns the new settings."""
+    with _settings_lock:
+        if _settings[0] is None:
+            _settings[0] = load_settings()
+        data = json.loads(json.dumps(_settings[0]))
+        change(data)
+        save_settings(data)
+        _settings[0] = data
+        return json.loads(json.dumps(data))
+
+
+def settings_scope(scope):
+    """'*' (all modes), 'mode' (the current mode, or '*' if none is known) or an explicit mode name."""
+    scope = str(scope or ALL_MODES).strip()
+    if scope == "mode":
+        return current_mode() or ALL_MODES
+    if scope != ALL_MODES and not SCOPE_RE.match(scope):
+        raise ApiError(400, "scope must be '*', 'mode' or a mode name")
+    return scope
+
+
+def saved_plan(mode):
+    """[(cvar, arg)] to re-apply for `mode`: all-modes values, then that mode's, allowlisted and valid only."""
+    cv = get_settings()["cvars"]
+    merged = dict(cv.get(ALL_MODES, {}))
+    if mode:
+        merged.update(cv.get(mode, {}))
+    plan = []
+    for name in sorted(merged):
+        spec = CVARS.get(name)
+        if not spec or spec["type"] == "action":
+            continue
+        try:
+            plan.append((name, coerce_cvar(spec, merged[name])))
+        except ApiError:
+            continue
+    return plan
+
+
+def reapply_saved(reason, user="system"):
+    """Send every saved value for the current mode over RCON; audit the outcome."""
+    mode = current_mode()
+    plan = saved_plan(mode)
+    done, err = [], None
+    for name, arg in plan:
+        try:
+            rcon("%s %s" % (name, arg))
+            done.append(name)
+        except RconError as exc:
+            err = str(exc)
+            break
+    if plan:
+        audit(user, "reapply saved settings", err is None,
+              "%s; mode %s; %d/%d sent%s" % (reason, mode or "-", len(done), len(plan), ("; " + err) if err else ""))
+    _cache.pop("cvars", None)
+    result = {"reason": reason, "mode": mode, "planned": [n for n, _ in plan], "applied": done,
+              "error": err, "ts": int(time.time())}
+    with _reapply_lock:
+        _reapply["last"] = result
+    return result
+
+
+def _reapply_timer(reason):
+    with _reapply_lock:
+        _reapply["timer"] = None
+    try:
+        reapply_saved(reason)
+    except Exception as exc:  # noqa: BLE001
+        print("reapply failed: %r" % exc, flush=True)
+
+
+def schedule_reapply(reason, delay=None):
+    """Re-apply saved values after `delay` s (debounced) if auto-apply is on and anything is saved."""
+    s = get_settings()
+    if not s.get("auto_apply") or not any(s["cvars"].values()):
+        return False
+    with _reapply_lock:
+        if _reapply["timer"] is not None:
+            _reapply["timer"].cancel()
+        t = threading.Timer(REAPPLY_DELAY if delay is None else delay, _reapply_timer, args=(reason,))
+        t.daemon = True
+        _reapply["timer"] = t
+        t.start()
+    return True
+
+
+def note_map(map_name):
+    """Track the live map; a new map or the server coming back (after a restart) triggers a reapply."""
+    with _reapply_lock:
+        prev, _reapply["map"] = _reapply["map"], map_name
+    if map_name and map_name != prev:
+        return schedule_reapply(("map change to " if prev else "server reachable on ") + map_name)
+    return False
+
+
+def settings_view():
+    s = get_settings()
+    with _reapply_lock:
+        last, pending = _reapply["last"], _reapply["timer"] is not None
+    return {"path": SETTINGS_FILE, "auto_apply": s["auto_apply"], "cvars": s["cvars"], "mode": current_mode(),
+            "reapply_delay": REAPPLY_DELAY, "last_reapply": last, "reapply_pending": pending}
 
 
 # ------------------------------------------------------------------ routes
@@ -1209,6 +1434,7 @@ SIMPLE_GETS = (
     ("/api/version", "viewer", lambda req: {"version": APP_VERSION, "build": APP_BUILD, "started": int(STARTED),
                                             "uptime_s": int(time.time() - STARTED)}),
     ("/api/cvars", "viewer", lambda req: cvars_view(req.q("fresh") == "1")),
+    ("/api/settings", "viewer", lambda req: settings_view()),
     ("/api/modes", "viewer", lambda req: {"modes": cached("modes", 60, list_modes), "current": current_mode()}),
     ("/api/plugins", "viewer", lambda req: {"plugins": parse_plugins(rcon("css_plugins list"))}),
     ("/api/plugins/manage", "viewer", lambda req: plugin_entries()),
@@ -1273,6 +1499,7 @@ def api_map(req):
         raise
     audit(req.email, "changelevel " + target, True)
     _cache.pop("state", None)
+    schedule_reapply("changelevel " + target)
     return {"ok": True, "output": out, "map": target}
 
 
@@ -1289,6 +1516,7 @@ def api_mode(req):
     set_mode(target)
     audit(req.email, "mode " + target, True)
     _cache.pop("cvars", None)
+    schedule_reapply("mode " + target)
     if req.body.get("restart"):
         rs = try_rcon("mp_restartgame 1")
         out += "\n" + rs
@@ -1298,7 +1526,36 @@ def api_mode(req):
 
 @route("POST", "/api/cvars", "operator")
 def api_cvars_post(req):
-    return apply_cvars(req, req.body.get("set"))
+    return apply_cvars(req, req.body.get("set"), bool(req.body.get("persist")), req.body.get("scope"))
+
+
+@route("POST", "/api/settings", "operator")
+def api_settings_post(req):
+    """{"forget": {"scope": "*", "names": [..]}} | {"reapply": true} | {"auto_apply": bool} (owner)."""
+    b, out = req.body, {}
+    if "auto_apply" in b:
+        if req.role != "admin":
+            raise ApiError(403, "only the owner can change auto-apply")
+        on = bool(b.get("auto_apply"))
+        update_settings(lambda d: d.update(auto_apply=on))
+        audit(req.email, "settings auto_apply %s" % ("on" if on else "off"), True)
+    if isinstance(b.get("forget"), dict):
+        scope = settings_scope(b["forget"].get("scope"))
+        names = [str(n) for n in (b["forget"].get("names") or []) if isinstance(n, str)][:200]
+
+        def drop(d):
+            vals = d["cvars"].get(scope, {})
+            for n in names or list(vals):
+                vals.pop(n, None)
+            if not vals:
+                d["cvars"].pop(scope, None)
+        update_settings(drop)
+        audit(req.email, "settings forget", True, "%s: %s" % (scope, ", ".join(names) or "all"))
+    if b.get("reapply"):
+        out["reapply"] = reapply_saved("manual", req.email)
+    view = settings_view()
+    view.update(out, ok=True)
+    return view
 
 
 @route("POST", "/api/moderation", "admin")
