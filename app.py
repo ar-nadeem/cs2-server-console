@@ -725,13 +725,20 @@ def parse_status(text):
 
 
 def parse_plugins(text):
-    """Parse `css_plugins list` output."""
+    """Parse `css_plugins list` output (CounterStrikeSharp 1.0.x).
+
+    Rows look like `  [#3:LOADED]: "Name" (1.2.3) by Author`; " by Author" is omitted when the plugin
+    has none, and an optional description / "Termination Reason: ..." line follows.
+    States: UNREGISTERED, LOADING, LOADED, UNLOADED.
+    """
     out = []
-    for line in text.splitlines():
-        m = re.search(r'\[#(\d+):(\w+)\]:\s*"([^"]+)"\s*\(([^)]*)\)\s*by\s*(.+)', line)
+    for line in (text or "").splitlines():
+        m = re.search(r'\[#(\d+):(\w+)\]:\s*"([^"]+)"\s*\(([^)]*)\)(?:\s*by\s*(.+))?', line)
         if m:
             out.append({"n": int(m.group(1)), "state": m.group(2), "name": m.group(3),
-                        "version": m.group(4), "author": m.group(5).strip()})
+                        "version": m.group(4), "author": (m.group(5) or "").strip()})
+        elif out and line.strip().startswith("Termination Reason:"):
+            out[-1]["reason"] = line.split(":", 1)[1].strip()
     return out
 
 
@@ -1175,12 +1182,43 @@ def change_admin(data, action, sid, group, name):
 
 
 # ------------------------------------------------------------------ plugins
-def plugin_entries():
-    """Installed CSS plugins (enabled and disabled) annotated with live load state."""
+def match_loaded(items, loaded):
+    """Attach each `css_plugins list` entry to at most one plugin folder.
+
+    Order: exact normalised name, then a name the kus cfgs use for it (css_plugins unload "..."),
+    then a unique containment match (>= 5 chars, flagged fuzzy). Returns unmatched loaded entries.
+    """
+    free = list(loaded)
+
+    def take(pred):
+        for it in items:
+            if it["loaded"] is None:
+                hits = [x for x in free if pred(it, x)]
+                if len(hits) == 1:
+                    it["loaded"] = dict(hits[0])
+                    free.remove(hits[0])
+                    yield it
+    for it in take(lambda it, x: it["_key"] and normalise(x["name"]) == it["_key"]):
+        it["match"] = "exact"
+    for it in take(lambda it, x: normalise(x["name"]) in it["_aliases"]):
+        it["match"] = "cfg alias"
+    for it in take(lambda it, x: len(it["_key"]) >= 5 and (it["_key"] in normalise(x["name"]) or normalise(x["name"]) in it["_key"])):
+        it["match"] = "fuzzy"
+    return free
+
+
+def plugin_entries(fresh=False):
+    """Installed CSS plugins in the kus layout, annotated with which modes/toggles load them and live state.
+
+    plugins/<X>          -> loaded by CounterStrikeSharp on every map ("always")
+    plugins/disabled/<X> -> ignored by CSS unless a cfg runs css_plugins load (kus: per mode / toggle)
+    """
+    rcon_error = None
     try:
         loaded = parse_plugins(rcon("css_plugins list"))
-    except RconError:
-        loaded = []
+    except RconError as exc:
+        loaded, rcon_error = [], str(exc)
+    cat = cfg_catalog(fresh)
     items = []
     for base, enabled in ((PLUGINS_DIR, True), (DISABLED_DIR, False)):
         if not os.path.isdir(base):
@@ -1189,11 +1227,43 @@ def plugin_entries():
             p = os.path.join(base, fn)
             if fn.startswith(".") or (enabled and fn == "disabled") or not (os.path.isdir(p) or fn.endswith(".dll")):
                 continue
-            stem = normalise(fn[:-4] if fn.endswith(".dll") else fn)
-            live = next((x for x in loaded if stem and (stem in normalise(x["name"]) or normalise(x["name"]) in stem)), None)
+            stem = fn[:-4] if fn.endswith(".dll") else fn
+            info = cat["plugins"].get(stem, {})
             items.append({"name": fn, "kind": "dir" if os.path.isdir(p) else "dll", "enabled": enabled,
-                          "size": dir_size(p), "loaded": live})
-    return {"plugins": items, "loaded": loaded, "dir": PLUGINS_DIR}
+                          "location": "plugins/" if enabled else "plugins/disabled/",
+                          "load_policy": "always" if enabled else ("per mode/toggle" if info else "not loaded by any cfg"),
+                          "size": dir_size(p), "loaded": None, "match": None,
+                          "modes": info.get("modes", []), "toggles": info.get("toggles", []),
+                          "server_cfg": bool(info.get("server")), "cfg_names": info.get("unload_names", []),
+                          "_key": normalise(stem), "_aliases": {normalise(n) for n in info.get("unload_names", [])}})
+    unmatched = match_loaded(items, loaded)
+    for it in items:
+        it.pop("_key")
+        it.pop("_aliases")
+    current = current_mode()
+    for it in items:
+        it["expected"] = it["enabled"] or current in it["modes"] or it["server_cfg"]
+    toggles = [t for t in cat["toggles"] if t["loads"] or t["unloads"] or t["meta"]]
+    return {"plugins": items, "loaded": loaded, "unmatched": unmatched, "dir": PLUGINS_DIR, "mode": current,
+            "toggles": toggles, "rcon_error": rcon_error, "scanned_at": int(time.time())}
+
+
+def plugin_dll(name):
+    """Relative css_plugins path for a plugin in plugins/disabled/ (kus layout), validated."""
+    path = plugin_path(name, False)
+    if not path:
+        raise ApiError(404, "plugin not found in plugins/disabled/")
+    if os.path.isfile(path) and name.endswith(".dll"):
+        return "plugins/disabled/" + name
+    dll = name + ".dll"
+    if not os.path.isfile(os.path.join(path, dll)):
+        dlls = sorted(f for f in os.listdir(path) if f.endswith(".dll"))
+        if len(dlls) != 1:
+            raise ApiError(409, "cannot tell which .dll to load in %s" % name)
+        dll = dlls[0]
+    if not re.fullmatch(r"[A-Za-z0-9_.\- ]{1,100}\.dll", dll):
+        raise ApiError(400, "unexpected .dll file name")
+    return "plugins/disabled/%s/%s" % (name, dll)
 
 
 def plugin_path(name, enabled):
@@ -1747,7 +1817,7 @@ SIMPLE_GETS = (
     ("/api/presets", "viewer", lambda req: presets_view(req.role)),
     ("/api/modes", "viewer", lambda req: {"modes": cached("modes", 60, list_modes), "current": current_mode()}),
     ("/api/plugins", "viewer", lambda req: {"plugins": parse_plugins(rcon("css_plugins list"))}),
-    ("/api/plugins/manage", "viewer", lambda req: plugin_entries()),
+    ("/api/plugins/manage", "viewer", lambda req: plugin_entries(req.q("fresh") == "1")),
     ("/api/metrics", "viewer", lambda req: metrics_report(int_arg(req.q("hours", "24"), 1, 168, 24))),
     ("/api/bans", "viewer", lambda req: {"bans": list_bans(), "files": [
         os.path.join(CFG_DIR, "banned_user.cfg"), os.path.join(CFG_DIR, "banned_ip.cfg")]}),
@@ -2150,6 +2220,20 @@ def api_plugins_action(req):
         out = try_rcon("css_plugins unload " + name) if plugin_path(name, True) else ""
         move_plugin(name, False)
         result = {"disabled": name}
+    elif action == "load":
+        # kus per-mode plugins: load from plugins/disabled/ for this map only (nothing is moved).
+        rel = plugin_dll(name)
+        result, out = {"loaded": rel}, rcon('css_plugins load "%s"' % rel)
+    elif action == "unload":
+        live = str(b.get("loaded_name") or "")
+        if live not in {x["name"] for x in parse_plugins(rcon("css_plugins list"))}:
+            raise ApiError(404, "that plugin is not loaded")
+        result, out = {"unloaded": live}, rcon('css_plugins unload "%s"' % clean_text(live, 100))
+    elif action == "toggle":
+        f = str(b.get("file") or "")
+        if f not in {t["file"] for t in cfg_catalog()["toggles"]}:
+            raise ApiError(400, "not a cfg/settings toggle")
+        result, out = {"executed": f}, rcon("exec " + f)
     elif action == "delete":
         active = plugin_path(name, True)
         src = active or plugin_path(name, False)
@@ -2162,8 +2246,9 @@ def api_plugins_action(req):
         shutil.move(src, dst)
         result = {"trashed": dst}
     else:
-        raise ApiError(400, "action must be enable, disable, delete or upload")
-    audit(req.email, "plugin %s %s" % (action, name or "(zip)"), True, json.dumps(result)[:200])
+        raise ApiError(400, "action must be enable, disable, load, unload, toggle, delete or upload")
+    what = name or str(b.get("file") or b.get("loaded_name") or "")[:100] or "(zip)"
+    audit(req.email, "plugin %s %s" % (action, what), True, json.dumps(result)[:200])
     return dict(result, ok=True, output=out)
 
 

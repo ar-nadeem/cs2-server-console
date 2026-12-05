@@ -215,9 +215,11 @@ footer{max-width:1500px;margin:0 auto;padding:0 18px 22px;color:var(--tx3);font-
 
 <section class="tab" data-tab="Mods / Plugins"><div class="grid">
   <div class="card s8">
-    <h2>CounterStrikeSharp plugins <span class="spacer"></span><button class="ghost sm" id="btnPlugReload">Refresh</button></h2>
-    <div class="help">Folders and .dll files in <code id="plugDir">plugins/</code>. Disable unloads the plugin (<code>css_plugins unload</code>) and moves it to <code>plugins/disabled/</code>, which CSS ignores. Delete moves it to a trash folder in the app's data directory, so it can be recovered.</div>
-    <div class="scroll"><table><thead><tr><th>Plugin</th><th>Type</th><th>Size</th><th>State</th><th>Loaded as</th><th></th></tr></thead><tbody id="plugins"></tbody></table></div>
+    <h2>CounterStrikeSharp plugins <span class="spacer"></span><span class="help" id="plugScanned" style="margin:0;text-transform:none;letter-spacing:0"></span><button class="ghost sm" id="btnPlugReload">Refresh</button></h2>
+    <div class="help">Folders in <code id="plugDir">plugins/</code> load on every map. Folders in <code>plugins/disabled/</code> are skipped by CSS unless a cfg loads them; in the kus/cs2-modded-server layout each mode cfg and <code>cfg/settings/enable_*.cfg</code> toggle does that, so <b>Loaded by</b> lists those modes and toggles (current mode highlighted). <b>Load now</b>/<b>Unload now</b> act on the running server only and move nothing. Enable/Disable move the folder between <code>plugins/</code> and <code>plugins/disabled/</code>; Delete moves it to a trash folder in the app's data directory.</div>
+    <div class="help hidden" id="plugErr" style="color:var(--bad)"></div>
+    <div class="scroll"><table><thead><tr><th>Plugin</th><th>Where</th><th>Loaded by</th><th>Live state</th><th>Size</th><th></th></tr></thead><tbody id="plugins"></tbody></table></div>
+    <div id="plugUnmatched"></div>
   </div>
   <div class="card s4" data-role="admin">
     <h2>Install plugin (.zip)</h2>
@@ -227,6 +229,12 @@ footer{max-width:1500px;margin:0 auto;padding:0 18px 22px;color:var(--tx3);font-
     <label class="help"><input type="checkbox" id="zipOverwrite"> overwrite existing files (update)</label>
     <div><button id="btnZip">Upload &amp; install</button></div>
     <pre class="out" id="zipOut"></pre>
+  </div>
+  <div class="card s12">
+    <h2>cfg/settings toggles <span class="tag" id="togCount">0</span></h2>
+    <div class="help">kus/cs2-modded-server feature switches that load or unload plugins (and set ConVars). <b>Run</b> executes the file on the live server (owner only); it lasts until the next mode cfg runs.</div>
+    <div class="scroll"><table><thead><tr><th>File</th><th>Loads</th><th>Unloads</th><th>Metamod</th><th>ConVars</th><th></th></tr></thead><tbody id="toggles"></tbody></table></div>
+    <pre class="out" id="togOut"></pre>
   </div>
 </div></section>
 
@@ -315,7 +323,7 @@ function showMain(me){S.me=me;S.presetsLoaded=false;$('login').classList.add('hi
 function show(t){if(TABS.indexOf(t)<0)t='Dashboard';S.tab=t;history.replaceState(null,'','#'+encodeURIComponent(t));
   document.querySelectorAll('nav button').forEach(function(b){b.classList.toggle('on',b.getAttribute('data-t')===t)});
   document.querySelectorAll('.tab').forEach(function(s){s.classList.toggle('on',s.getAttribute('data-tab')===t)});
-  ({Dashboard:loadMetrics,Modes:loadModes,Settings:function(){if(!Object.keys(S.cvf).length)loadCvars(false)},Players:loadBanList,Maps:loadMaps,'Mods / Plugins':loadPlugins,Config:loadFiles,'Admins & Bans':loadAdminsBans,Audit:loadAudit,Console:function(){if(!S.presetsLoaded)loadPresets();$('cmd').focus()}}[t]||function(){})()}
+  ({Dashboard:loadMetrics,Modes:loadModes,Settings:function(){if(!Object.keys(S.cvf).length)loadCvars(false)},Players:loadBanList,Maps:loadMaps,'Mods / Plugins':function(){loadPlugins()},Config:loadFiles,'Admins & Bans':loadAdminsBans,Audit:loadAudit,Console:function(){if(!S.presetsLoaded)loadPresets();$('cmd').focus()}}[t]||function(){})()}
 function pill(id,label,val){var e=$(id);e.textContent='';e.appendChild(document.createTextNode(label+' '));e.appendChild(h('b',{text:val==null?'-':val}))}
 function tick(){api('/api/state').then(function(s){var n=s.humans!=null?s.humans:(s.players||[]).length;
   $('pLive').className='pill ok';setText('pLive','● live');pill('pHost','server',s.hostname);pill('pMap','map',s.map);pill('pPlayers','players',n+(s.max_players?'/'+s.max_players:''));pill('pMode','mode',s.mode?modeInfo(s.mode)[0]:null);
@@ -530,13 +538,41 @@ function cvApply(g,btn){var set={},bad=[];cvGroupFields(g).filter(cvDirty).forEa
       cvGroupState(g);if(off.length)toast('Server reports different values: '+off.join(', '),true)})})}
 
 /* ---------- plugins ---------- */
-function plugAction(btn,action,name){var warn={disable:'Unloads it and moves it to plugins/disabled/.',enable:'Moves it back to plugins/ and loads it.',delete:'Unloads it and moves it to the trash folder in the app data directory.'}[action];
-  ask(action[0].toUpperCase()+action.slice(1)+' '+name+'?',warn,{danger:action==='delete',ok:action}).then(function(ok){if(ok)act(btn,api('/api/plugins/action',{action:action,name:name}),null,name+': '+action+'d').then(loadPlugins)})}
-function loadPlugins(){api('/api/plugins/manage').then(function(r){setText('plugDir',r.dir);fill('plugins',r.plugins.length?r.plugins.map(function(p){var L=p.loaded;
-  return h('tr',{},[h('td',{class:'m',text:p.name}),h('td',{text:p.kind}),h('td',{text:bytes(p.size)}),h('td',{},[h('span',{class:'tag '+(p.enabled?'ok':'warn'),text:p.enabled?'enabled':'disabled'})]),
-    h('td',{},[L?h('span',{class:'tag '+(/LOADED/i.test(L.state)?'ok':'bad'),text:L.name+' '+L.version+' · '+L.state.toLowerCase()}):h('span',{class:'help',text:'not loaded'})]),
-    h('td',{},can('admin')?[h('div',{class:'btns'},[h('button',{class:'ghost sm',text:p.enabled?'Disable':'Enable',onclick:function(){plugAction(this,p.enabled?'disable':'enable',p.name)}}),
-      h('button',{class:'danger sm',text:'Delete',onclick:function(){plugAction(this,'delete',p.name)}})])]:[])])}):[h('tr',{},[h('td',{colspan:6,class:'empty',text:'No plugins found in '+r.dir})])])}).catch(function(e){toast(e.message,true)})}
+function plugAction(btn,action,name,p){var perMode=p&&!p.enabled&&(p.modes.length||p.toggles.length);
+  var warn={disable:'Unloads it and moves it to plugins/disabled/.',enable:'Moves it to plugins/ and loads it; it then loads in every mode.'+(perMode?' kus loads this plugin per mode ('+p.modes.concat(p.toggles).join(', ')+'), and its image copies plugins/disabled/ back on restart, so it may load twice. Prefer "Load now".':''),
+    delete:'Unloads it and moves it to the trash folder in the app data directory.'}[action];
+  ask(action[0].toUpperCase()+action.slice(1)+' '+name+'?',warn,{danger:action==='delete'||!!perMode,ok:action}).then(function(ok){if(ok)act(btn,api('/api/plugins/action',{action:action,name:name}),null,name+': '+action+'d').then(plugRepoll)})}
+/* css_plugins load/unload applies on a later server frame, so re-read a few times after an action. */
+function plugRepoll(){[500,2000,5000].forEach(function(ms){setTimeout(function(){if(S.tab==='Mods / Plugins')loadPlugins(null,true)},ms)})}
+function plugRuntime(btn,body,label){ask(label+'?',body.action==='toggle'?'Runs exec '+body.file+' on the live server.':'Applies to the running server only; the next mode cfg or map change can undo it. Nothing is moved on disk.',{ok:label})
+  .then(function(ok){if(ok)act(btn,api('/api/plugins/action',body),body.action==='toggle'?'togOut':null,label+' sent').then(plugRepoll)})}
+function plugState(p){var L=p.loaded,out=[];
+  if(L){out.push(h('span',{class:'tag '+(L.state==='LOADED'?'ok':'bad'),title:(L.reason?'Termination reason: '+L.reason+'\n':'')+(p.match==='fuzzy'?'Matched by a partial name':''),text:L.state.toLowerCase()+' · '+L.name+' '+L.version+(p.match==='fuzzy'?' ~':'')}))}
+  else out.push(h('span',{class:'help',text:'not loaded'}));
+  if(p.expected&&!(L&&L.state==='LOADED'))out.push(h('span',{class:'tag warn',title:'The current mode or plugins/ placement should load this',text:'expected'}));
+  return out}
+function plugWhere(p,mode){var chips=[];if(p.enabled)chips.push(h('span',{class:'tag ok',text:'every map'}));
+  p.modes.forEach(function(m){chips.push(h('span',{class:'tag'+(m===mode?' warn':''),title:m===mode?'current mode':m+'.cfg',text:m}))});
+  p.toggles.forEach(function(t){chips.push(h('span',{class:'tag',title:t,text:t.replace(/^settings\//,'').replace(/\.cfg$/,'')}))});
+  if(!chips.length)chips.push(h('span',{class:'help',text:'no cfg loads it'}));return chips}
+function plugRow(p,mode){var admin=can('admin'),btns=[],L=p.loaded;
+  if(admin){if(!p.enabled)btns.push(h('button',{class:'ghost sm',text:'Load now',title:'css_plugins load "plugins/disabled/'+p.name+'/…"',onclick:function(){plugRuntime(this,{action:'load',name:p.name},'Load '+p.name)}}));
+    if(L&&L.state==='LOADED')btns.push(h('button',{class:'ghost sm',text:'Unload now',title:'css_plugins unload "'+L.name+'"',onclick:function(){plugRuntime(this,{action:'unload',loaded_name:L.name},'Unload '+L.name)}}));
+    btns.push(h('button',{class:'ghost sm',text:p.enabled?'Disable':'Enable',onclick:function(){plugAction(this,p.enabled?'disable':'enable',p.name,p)}}),
+      h('button',{class:'danger sm',text:'Delete',onclick:function(){plugAction(this,'delete',p.name,p)}}))}
+  return h('tr',{},[h('td',{class:'m',text:p.name}),h('td',{},[h('span',{class:'tag '+(p.enabled?'ok':''),title:p.load_policy,text:p.location})]),h('td',{},plugWhere(p,mode)),h('td',{},plugState(p)),
+    h('td',{text:bytes(p.size)}),h('td',{},[h('div',{class:'btns'},btns)])])}
+function loadPlugins(btn,quiet){var p=api('/api/plugins/manage'+(quiet?'':'?fresh=1')).then(function(r){setText('plugDir',r.dir);
+    setText('plugScanned','read '+new Date(r.scanned_at*1000).toLocaleTimeString()+(r.mode?' · mode '+r.mode:''));
+    $('plugErr').classList.toggle('hidden',!r.rcon_error);setText('plugErr',r.rcon_error?'Live load state unavailable ('+r.rcon_error+'); showing files only.':'');
+    fill('plugins',r.plugins.length?r.plugins.map(function(x){return plugRow(x,r.mode)}):[h('tr',{},[h('td',{colspan:6,class:'empty',text:'No plugins found in '+r.dir})])]);
+    fill('plugUnmatched',r.unmatched.length?[h('h3',{text:'Loaded, but no matching folder'}),h('div',{class:'btns'},r.unmatched.map(function(u){return h('span',{class:'tag '+(u.state==='LOADED'?'ok':'bad'),text:u.name+' '+u.version+' · '+u.state.toLowerCase()})}))]:[]);
+    setText('togCount',r.toggles.length);
+    fill('toggles',r.toggles.length?r.toggles.map(function(t){return h('tr',{},[h('td',{class:'m',text:t.file}),h('td',{text:t.loads.join(', ')}),h('td',{text:t.unloads.join(', ')}),
+      h('td',{class:'m',text:t.meta.map(function(m){return m.split('/').pop()}).join(', ')}),h('td',{title:Object.keys(t.sets).map(function(k){return k+' '+t.sets[k]}).join('\n'),text:Object.keys(t.sets).length}),
+      h('td',{},can('admin')?[h('button',{class:'ghost sm',text:'Run',onclick:function(){plugRuntime(this,{action:'toggle',file:t.file},'Run '+t.file)}})]:[])])})
+      :[h('tr',{},[h('td',{colspan:6,class:'empty',text:'No plugin toggles found in cfg/settings'})])])})
+  .catch(function(e){toast(e.message,true)});return btn?busy(btn,p):p}
 
 /* ---------- config ---------- */
 function renderFiles(){var f=$('fFilter').value.toLowerCase();fill('fList',(S.files||[]).filter(function(x){return x.path.toLowerCase().indexOf(f)>=0}).map(function(x){
@@ -588,13 +624,13 @@ $('mapFile').onchange=function(){pickMap(this.files[0])};
   ['dragover','drop'].forEach(function(ev){window.addEventListener(ev,function(e){if(!z.contains(e.target))e.preventDefault()})})})($('mapDrop'));
 $('btnUpMap').onclick=function(){uploadMap(this)};
 $('btnMapNow').onclick=function(){if(S.upMap)changeMap(this,S.upMap)};
-$('btnPlugReload').onclick=loadPlugins;
+$('btnPlugReload').onclick=function(){loadPlugins(this)};
 $('cvAuto').onchange=function(){var on=this.checked;api('/api/settings',{auto_apply:on}).then(function(r){renderSaved(r);toast('Auto re-apply '+(on?'on':'off'))}).catch(function(e){toast(e.message,true);loadSaved()})};
 $('btnCvReapply').onclick=function(){var b=this;ask('Re-apply saved settings now?','Sends every saved value for the current mode to the live server.',{ok:'Re-apply'}).then(function(ok){
   if(ok)act(b,api('/api/settings',{reapply:true}),null,'Re-applied').then(function(r){if(r){renderSaved(r);if(r.reapply&&r.reapply.error)toast(r.reapply.error,true);loadCvars(true)}})})};
 $('btnZip').onclick=function(){var f=$('zipFile').files[0],b=this;if(!f)return toast('Choose a .zip file',true);if(f.size>64*1048576)return toast('Zip is larger than 64 MB',true);
   act(b,readB64(f).then(function(d){return api('/api/plugins/action',{action:'upload',zip_b64:d,name:$('zipName').value.trim(),overwrite:$('zipOverwrite').checked})})
-    .then(function(r){r.output='Installed '+r.written+' file(s)'+(r.overwrote?', replaced '+r.overwrote:'')+(r.skipped.length?'\nSkipped (outside plugins/configs): '+r.skipped.join(', '):'')+'\n\n'+(r.output||'');return r}),'zipOut','Plugin installed').then(function(r){if(r)loadPlugins()})};
+    .then(function(r){r.output='Installed '+r.written+' file(s)'+(r.overwrote?', replaced '+r.overwrote:'')+(r.skipped.length?'\nSkipped (outside plugins/configs): '+r.skipped.join(', '):'')+'\n\n'+(r.output||'');return r}),'zipOut','Plugin installed').then(function(r){if(r)plugRepoll()})};
 $('fDir').onchange=loadFiles;$('fFilter').oninput=renderFiles;$('btnSave').onclick=saveFile;$('btnOpen').onclick=function(){var p=$('fPath').value.trim();if(p)openFile(p)};
 $('editor').onkeydown=function(e){if(e.key==='Tab'){e.preventDefault();document.execCommand('insertText',false,'\t')}};
 $('btnAdmAdd').onclick=function(){var sid=$('admSid').value.trim(),g=$('admGroup').value.trim();if(!/^7656119\d{10}$/.test(sid))return toast('Enter a 64-bit SteamID (17 digits, starts 7656119)',true);if(!g)return toast('Enter a group or flag',true);

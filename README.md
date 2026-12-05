@@ -34,8 +34,13 @@ a map change, mode switch or server restart.
 **Maps** - pick any installed map and switch, plus three documented ways to add more
 (installed, Steam Workshop ID, direct `.vpk`/`.bsp` upload).
 
-**Mods / plugins** - list CounterStrikeSharp plugins with their load state, enable or disable
-them, delete to a trash folder, upload a plugin `.zip` (traversal-safe extraction).
+**Mods / plugins** - list CounterStrikeSharp plugins with their live load state from
+`css_plugins list`, understand the kus/cs2-modded-server layout (`plugins/` loads on every map,
+`plugins/disabled/` is loaded per mode or by `cfg/settings/enable_*.cfg` toggles, shown per
+plugin with the current mode highlighted), load/unload on the running server without moving
+files, run toggles, enable or disable (move) them, delete to a trash folder, upload a plugin
+`.zip` (traversal-safe extraction). Refresh re-reads disk, cfgs and the live state; actions
+re-check the state a few times because CSS applies them on a later server frame.
 
 **Config editor** - browse and edit files under `cfg/` and the CounterStrikeSharp configs,
 with a timestamped backup written before every save.
@@ -130,7 +135,8 @@ term per line afterwards. Admins can edit it from the UI.
 
 ## Plugins and configs
 
-Plugins are listed from `csgo/addons/counterstrikesharp/plugins`. Disabling moves a plugin
+Plugins are listed from `csgo/addons/counterstrikesharp/plugins` and `plugins/disabled`.
+**Load now / Unload now** only talk to the running server. Disabling moves a plugin
 under `disabled/`; deleting moves it to `DATA_DIR/plugin-trash` - nothing is ever deleted
 outright. Uploading a `.zip` extracts it with traversal checks and refuses absolute paths.
 
