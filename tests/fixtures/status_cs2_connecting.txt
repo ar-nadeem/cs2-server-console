@@ -1,0 +1,9 @@
+hostname : Connecting
+udp/ip   : 0.0.0.0:27015 (public: 203.0.113.10:27015)
+players  : 1 humans, 0 bots (12 max) (not hibernating) (unreserved)
+loaded spawngroup(  1)  : SV:  [1: de_inferno | main lump | mapload]
+---------players--------
+  id     time ping loss      state   rate adr name
+65535 [NoChan]    0    0 challenging      0unknown ''
+    5    00:04   88    3 spawning 196608 198.51.100.99:51234 'newbie'
+#end

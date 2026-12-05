@@ -1,0 +1,22 @@
+Server:  Running [0.0.0.0:27015]
+Client:  Disconnected
+@ Current  :  game
+source   :  hltv
+hostname : My Server: Deathmatch | 24/7
+spawn    : 3
+version  : 1.41.2.4/14124 10372 secure  public
+steamid  : [A:1:1234567890:12345] (90000000000000001)
+udp/ip   : 0.0.0.0:27015 (public: 203.0.113.10:27015)
+os/type  : Linux dedicated
+players  : 2 humans, 2 bots (16 max) (not hibernating) (unreserved)
+loaded spawngroup(  1)  : SV:  [1: de_mirage | main lump | mapload]
+loaded spawngroup(  2)  : SV:  [2: de_mirage | default_ents | mapload]
+
+---------players--------
+  id     time ping loss      state   rate adr name
+65535 [NoChan]    0    0 challenging      0unknown ''
+    1      BOT    0    0     active      0 'Rezan'
+    2    03:21   42    0     active 786432 198.51.100.23:27005 'Alice'
+    3 01:02:09   17    1     active 1000000 192.0.2.44:27005 'O'Neil [clan] '
+    4      BOT    0    0     active      0 'Bot Name With Spaces'
+#end

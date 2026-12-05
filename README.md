@@ -13,20 +13,36 @@ No frameworks, no database, no external CDNs: one `app.py` (standard library onl
 over time and cumulative player-hours.
 
 **Console** - persistent RCON connection, command history (up arrow), `/` to focus the input,
-output with secrets masked, and an audit trail of who ran what.
+output with secrets masked, and an audit trail of who ran what. Grouped command presets
+(map change, workshop map, mode switch, restart, warmup, pause/scramble/swap, kick/ban/unban,
+bots, info) each map to the real command shown on hover, take validated arguments and respect
+roles; free-form RCON stays available.
 
 **Players** - live list with ping, SteamID, copy-STEAMID, kick and ban (60 min to
-permanent) straight from the row.
+permanent) straight from the row. CS2's `status` has no SteamID column, so SteamIDs come
+from the server's console log (see *SteamIDs in the Players tab*); without it rows show
+*unknown* and only kick is offered.
 
 **Settings** - grouped live ConVar editor (warmup, round, buy and freeze timers, match
-length, overtime, team balance, bots) read from the running server and applied with an
-allowlist so nothing dangerous can be written.
+length, overtime, team balance, bots, economy, respawn, movement, voice, plus owner-only
+network/GOTV/RCON-protection groups) read from the running server and applied with an
+allowlist so nothing dangerous can be written. Filter by Gameplay / Warmup / Network / RCON.
+Each setting shows which mode cfgs set it (so you know what a map start will overwrite), and
+every other ConVar set in `cfg/` (server.cfg, kus mode cfgs, `cfg/settings/*.cfg` toggles)
+is listed read-only with its per-mode values and a live read button. Tick **save** when applying and the values are
+stored in `DATA_DIR/settings.json` (for all modes or just the current one) and sent again after
+a map change, mode switch or server restart.
 
 **Maps** - pick any installed map and switch, plus three documented ways to add more
 (installed, Steam Workshop ID, direct `.vpk`/`.bsp` upload).
 
-**Mods / plugins** - list CounterStrikeSharp plugins with their load state, enable or disable
-them, delete to a trash folder, upload a plugin `.zip` (traversal-safe extraction).
+**Mods / plugins** - list CounterStrikeSharp plugins with their live load state from
+`css_plugins list`, understand the kus/cs2-modded-server layout (`plugins/` loads on every map,
+`plugins/disabled/` is loaded per mode or by `cfg/settings/enable_*.cfg` toggles, shown per
+plugin with the current mode highlighted), load/unload on the running server without moving
+files, run toggles, enable or disable (move) them, delete to a trash folder, upload a plugin
+`.zip` (traversal-safe extraction). Refresh re-reads disk, cfgs and the live state; actions
+re-check the state a few times because CSS applies them on a later server frame.
 
 **Config editor** - browse and edit files under `cfg/` and the CounterStrikeSharp configs,
 with a timestamped backup written before every save.
@@ -80,9 +96,10 @@ docker compose up -d
 | `ADMIN_PASSWORD` | - | Password for that admin |
 | `SESSION_SECRET` | random | Cookie signing key; set it so sessions survive restarts |
 | `PORT` / `BIND` | `8088` / `0.0.0.0` | Where the web UI listens |
-| `DATA_DIR` | `/data` | Users, audit log, metrics, backups, trash, blacklist |
+| `DATA_DIR` | `/data` | Users, audit log, metrics, saved settings, backups, trash, blacklist |
 | `CSGO_DIR` | `/csgo` | The server's `csgo` directory (maps, cfg, addons) |
 | `TRUST_CF_ACCESS` | `0` | Set to `1` behind Cloudflare Access to trust its identity header |
+| `CONSOLE_LOG` | auto | CS2 console log to read SteamIDs from; unset = first of `/cs2log/qconsole.log`, `$CSGO_DIR/qconsole.log`, `$CSGO_DIR/console.log` |
 
 ### Volumes
 
@@ -90,9 +107,73 @@ docker compose up -d
 | --- | --- |
 | `/data` | accounts, audit log, metrics, config backups, plugin trash |
 | `/csgo` | map list, modes, plugins, config editor, admin and ban files (read-write) |
+| `/cs2log/qconsole.log` | optional, read-only: SteamIDs in the Players tab |
 
 Mounting `/csgo` read-only still works - the write features (config editor, plugin
 management, uploads) return an error instead of touching anything.
+
+## SteamIDs in the Players tab
+
+CS2's `status` output lists players without SteamIDs, and CounterStrikeSharp is not
+usable on every CS2 build, so the console reads them from the game server's own console log.
+When a player joins, the server prints:
+
+```
+SV:  "Rev<0><[U:1:365848204]><>" STEAM USERID validated
+```
+
+The console tails that file (only new bytes on each refresh), keeps a name -> SteamID map and
+joins it to the `status` rows by exact player name. `[U:1:n]` is converted to SteamID64
+(`76561197960265728 + n`, here `76561198326113932`); that ID is shown, copyable, and enables
+the per-row **Ban** button. Kick still uses the userid.
+
+It never guesses. A row stays *unknown* (kick only, ban from **Admins & Bans**) when:
+the log is missing or unreadable, the player renamed and no rename line was logged, two
+connected players share a name, or two different accounts were validated under that name.
+If the server also writes Source log lines (`log on`), `"..." changed name to "..."` and
+`"..." disconnected` lines are used to follow renames and drop players who left. Names that
+have been gone from `status` for 3 minutes are forgotten. If the log is truncated or replaced
+(server restart), the map starts over. On first open only the last 4 MB is read.
+
+### 1. Start the server with `-condebug`
+
+Add `-condebug` to the CS2 server's launch arguments, next to the existing ones, e.g.
+
+```
+./game/bin/linuxsteamrt64/cs2 -dedicated -condebug +map de_dust2 ...
+```
+
+With kus/cs2-modded-server, add it wherever you already pass extra launch arguments to `cs2`
+(your start command, service unit or container command). The console needs no changes to the
+kus scripts. Restart the server, join once, and check that the log exists and has the line:
+
+```bash
+find /srv/cs2/game -maxdepth 3 \( -name qconsole.log -o -name console.log \)
+grep 'STEAM USERID validated' /srv/cs2/game/csgo/qconsole.log | tail -n 3
+```
+
+### 2. Mount the log read-only into the console
+
+`docker run`: add
+
+```bash
+  -v /srv/cs2/game/csgo/qconsole.log:/cs2log/qconsole.log:ro \
+```
+
+`docker-compose.yml`: add under `volumes:`
+
+```yaml
+      - /srv/cs2/game/csgo/qconsole.log:/cs2log/qconsole.log:ro
+```
+
+Use the path `find` printed on the host side. The file must exist before the container
+starts (otherwise Docker creates a directory in its place). A single-file bind mount follows
+the file's inode: if the server deletes and recreates the log instead of truncating it,
+restart the console container, or mount the directory instead
+(`-v /srv/cs2/game/csgo:/cs2log:ro` and `CONSOLE_LOG=/cs2log/qconsole.log`). If the log
+already lies inside the directory mounted at `/csgo`, it is picked up from there with no extra
+mount. `GET /api/state` returns a `steamlog` object (`log`, `available`, `error`, `known`), and
+the Players tab says when no log was found.
 
 ## Accounts and roles
 
@@ -121,7 +202,8 @@ term per line afterwards. Admins can edit it from the UI.
 
 ## Plugins and configs
 
-Plugins are listed from `csgo/addons/counterstrikesharp/plugins`. Disabling moves a plugin
+Plugins are listed from `csgo/addons/counterstrikesharp/plugins` and `plugins/disabled`.
+**Load now / Unload now** only talk to the running server. Disabling moves a plugin
 under `disabled/`; deleting moves it to `DATA_DIR/plugin-trash` - nothing is ever deleted
 outright. Uploading a `.zip` extracts it with traversal checks and refuses absolute paths.
 
@@ -157,6 +239,8 @@ console on the same host or a trusted network.
 
 ```bash
 python3 -m py_compile app.py
+python3 -m unittest discover -s tests      # or: python3 -m pytest tests (stdlib-only tests, pytest optional)
+python3 tests/mock_rcon.py --port 27999 --password test-only   # fake CS2 RCON for local runs
 docker build -t cs2-console .
 docker run --rm -p 8088:8088 -e RCON_PASSWORD=x -v "$PWD/data:/data" cs2-console
 ```

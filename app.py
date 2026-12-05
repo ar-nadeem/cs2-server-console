@@ -36,6 +36,7 @@ METRICS_FILE = os.path.join(DATA_DIR, "metrics.jsonl")
 BACKUP_DIR = os.path.join(DATA_DIR, "config-backups")
 TRASH_DIR = os.path.join(DATA_DIR, "plugin-trash")
 BLACKLIST_FILE = os.path.join(DATA_DIR, "blacklist.txt")
+SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 INDEX_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
 
 CFG_DIR = os.path.join(CSGO_DIR, "cfg")
@@ -112,6 +113,10 @@ CVAR_GROUPS = (
         ("mp_warmuptime", "int", 0, 3600, "Warmup length", "Seconds of warmup before the match starts."),
         ("mp_warmup_pausetimer", "bool", None, None, "Pause warmup timer", "Keep warmup running until someone ends it."),
         ("mp_warmup_start", "action", None, None, "Start warmup", "Runs mp_warmup_start now (puts the server back into warmup)."),
+        ("mp_warmup_end", "action", None, None, "End warmup", "Runs mp_warmup_end now (starts the match)."),
+        ("mp_warmuptime_all_players_connected", "int", 0, 3600, "Warmup when everyone is in (s)",
+         "Warmup length once all expected players have connected; 0 = no change."),
+        ("mp_do_warmup_period", "bool", None, None, "Warmup period", "Whether the match starts with a warmup at all."),
     )),
     ("Round", (
         ("mp_roundtime", "float", 0.1, 60, "Round time (min)", "Round length in minutes for modes without objectives."),
@@ -146,12 +151,69 @@ CVAR_GROUPS = (
          "normal = exactly N bots, fill = fill to N players, competitive/match = scale with humans.",
          ("normal", "fill", "competitive", "match")),
     )),
+    ("Economy", (
+        ("mp_startmoney", "int", 0, 65535, "Start money", "Money each player starts a half with."),
+        ("mp_maxmoney", "int", 0, 65535, "Max money", "Cap on a player's money."),
+        ("mp_afterroundmoney", "int", 0, 65535, "Money after round", "Extra money everyone gets at round end."),
+        ("mp_playercashawards", "bool", None, None, "Player cash awards", "Players earn money for kills and objectives."),
+        ("mp_teamcashawards", "bool", None, None, "Team cash awards", "Teams earn money for round wins/losses."),
+        ("mp_free_armor", "enum", None, None, "Free armor", "0 none, 1 kevlar, 2 kevlar + helmet.", ("0", "1", "2")),
+    )),
+    ("Respawn & damage", (
+        ("mp_respawn_on_death_t", "bool", None, None, "Respawn Ts", "Terrorists respawn after dying (deathmatch-style)."),
+        ("mp_respawn_on_death_ct", "bool", None, None, "Respawn CTs", "Counter-Terrorists respawn after dying."),
+        ("mp_respawn_immunitytime", "float", 0, 60, "Spawn protection (s)", "Seconds a respawned player is immune."),
+        ("sv_falldamage_scale", "float", 0, 10, "Fall damage scale", "Multiplier for fall damage; 0 = none."),
+        ("mp_solid_teammates", "enum", None, None, "Solid teammates", "0 pass through, 1 solid, 2 solid but no blocking.",
+         ("0", "1", "2")),
+    )),
+    ("Movement", (
+        ("sv_gravity", "float", 0, 4000, "Gravity", "World gravity; 800 is the default."),
+        ("sv_airaccelerate", "float", 0, 10000, "Air acceleration", "Air strafe acceleration (surf/bhop modes raise it)."),
+        ("sv_accelerate", "float", 0, 100, "Ground acceleration", "Ground acceleration; 5.5 is the default."),
+        ("sv_enablebunnyhopping", "bool", None, None, "Bunny hopping", "Remove the speed cap when chaining jumps."),
+        ("sv_autobunnyhopping", "bool", None, None, "Auto bunny hop", "Holding jump re-jumps automatically."),
+    )),
+    ("Voice & chat", (
+        ("sv_alltalk", "bool", None, None, "All talk", "Players hear the other team's voice chat."),
+        ("sv_deadtalk", "bool", None, None, "Dead talk", "Dead players can talk to living teammates."),
+        ("sv_full_alltalk", "bool", None, None, "Full all talk", "Everyone, including spectators, hears everyone."),
+        ("sv_talk_enemy_dead", "bool", None, None, "Hear dead enemies", "Living players hear dead enemies."),
+        ("sv_talk_enemy_living", "bool", None, None, "Hear living enemies", "Players hear living enemies."),
+    )),
+    ("Server & network", (
+        ("sv_hibernate_when_empty", "bool", None, None, "Hibernate when empty",
+         "Sleep when nobody is connected. Hibernating servers apply some commands late."),
+        ("sv_hibernate_postgame_delay", "int", 0, 3600, "Hibernate after match (s)", "Delay before hibernating after a match ends."),
+        ("sv_minrate", "int", 0, 10000000, "Min client rate", "Minimum bandwidth rate a client may use (bytes/s)."),
+        ("sv_maxrate", "int", 0, 10000000, "Max client rate", "Maximum bandwidth rate per client (bytes/s); 0 = unlimited."),
+    )),
+    ("GOTV", (
+        ("tv_enable", "bool", None, None, "GOTV", "Run the GOTV relay (takes a player slot; applies on map change)."),
+        ("tv_delay", "int", 0, 300, "GOTV delay (s)", "Broadcast delay."),
+        ("tv_autorecord", "bool", None, None, "Auto record demos", "Record every match to a demo file."),
+        ("tv_maxclients", "int", 0, 255, "GOTV viewers", "Maximum spectators on the GOTV relay."),
+        ("tv_delaymapchange", "bool", None, None, "Delay map change", "Wait for the broadcast to finish before changing map."),
+        ("tv_transmitall", "bool", None, None, "Transmit all", "Send the whole game so viewers can switch to any player."),
+    )),
+    ("RCON protection", (
+        ("sv_rcon_banpenalty", "int", 0, 1440, "Ban penalty (min)", "Minutes to ban an address after too many failed RCON logins; 0 = permanent."),
+        ("sv_rcon_maxfailures", "int", 1, 20, "Max failures", "Failed RCON logins before the ban."),
+        ("sv_rcon_minfailures", "int", 1, 20, "Min failures", "Failures within the window that trigger a ban."),
+        ("sv_rcon_minfailuretime", "int", 1, 3600, "Failure window (s)", "Window for counting failed logins."),
+    )),
 )
+# Category shown in the UI for each group (gameplay / warmup / network / RCON).
+CVAR_CATEGORY = {"Warmup": "Warmup", "Server & network": "Network", "GOTV": "Network", "RCON protection": "RCON"}
+# Settings that can lock people out or change the server's footprint: owner only.
+CVAR_ADMIN_GROUPS = {"Server & network", "GOTV", "RCON protection"}
 CVARS = {}
 for _g, _items in CVAR_GROUPS:
     for _it in _items:
         CVARS[_it[0]] = {"cvar": _it[0], "type": _it[1], "min": _it[2], "max": _it[3], "label": _it[4],
-                         "help": _it[5], "choices": list(_it[6]) if len(_it) > 6 else None, "group": _g}
+                         "help": _it[5], "choices": list(_it[6]) if len(_it) > 6 else None, "group": _g,
+                         "category": CVAR_CATEGORY.get(_g, "Gameplay"),
+                         "role": "admin" if _g in CVAR_ADMIN_GROUPS else "operator"}
 
 _audit_lock = threading.Lock()
 _mode_lock = threading.Lock()
@@ -284,9 +346,10 @@ def save_users(users):
 
 
 def bootstrap():
-    """Create data dirs and the first admin from ADMIN_EMAIL/ADMIN_PASSWORD."""
+    """Create data dirs, load saved settings and the first admin from ADMIN_EMAIL/ADMIN_PASSWORD."""
     for d in (DATA_DIR, BACKUP_DIR, TRASH_DIR):
         os.makedirs(d, exist_ok=True)
+    reload_settings()
     users = load_users()
     if not users:
         email = os.environ.get("ADMIN_EMAIL", "")
@@ -594,56 +657,523 @@ def set_mode(name):
         os.replace(tmp, STATE_FILE)
 
 
+# CS:GO rows: # <userid> <slot> "name" STEAM_x time ping loss state rate addr (kept as a fallback).
 PLAYER_RE = re.compile(r'#\s*(\d+)\s+"([^"]*)"\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(\S*)')
+# CS2 rows (below "---------players--------"):  id  time ping loss state rate adr 'name'
+#     2    00:31   41    0     active 786432 203.0.113.7:27005 'Alice'
+#     3      BOT    0    0     active      0 'Bot Name'
+# 65535 [NoChan]    0    0 challenging      0unknown ''     <- placeholder row, skipped
+# There is no SteamID column in CS2 status output.
+CS2_PLAYER_RE = re.compile(
+    r"^\s*(\d+)\s+(BOT|\[NoChan\]|\d+(?::\d+)+)\s+(\d+)\s+(\d+)\s+([A-Za-z_]+)\s+(\d+)\s*(\S*?)\s*'(.*)'\s*$")
+CS2_PLACEHOLDER_ID = "65535"
 
 
 def parse_status(text):
-    """Parse `status` output into hostname/map/player info."""
+    """Parse `status` output (CS2 format, CS:GO rows as fallback) into hostname/map/player info.
+
+    Players: slot (userid), name, steamid (None on CS2), connected (time or "BOT"),
+    ping, loss, state, rate, addr, bot.
+    """
     info = {"hostname": None, "map": None, "players": [], "max_players": None, "secure": None, "ip": None}
-    for line in text.splitlines():
+    for line in (text or "").splitlines():
         s = line.strip()
-        if s.startswith("hostname"):
+        if s.startswith("hostname") and ":" in s:
             info["hostname"] = s.split(":", 1)[1].strip()
         elif s.startswith("udp/ip"):
-            m = re.search(r"\(public ([^)]+)\)", s)
+            m = re.search(r"\(public:?\s*([^)\s]+)\s*\)", s)
             if m:
                 info["ip"] = m.group(1)
-        elif s.startswith("players"):
-            m = re.search(r"(\d+) humans,\s*(\d+) bots(?:\s*\((\d+) max\))?", s)
+        elif s.startswith("players") and ":" in s:
+            m = re.search(r"(\d+) humans?,\s*(\d+) bots?(?:\s*\((\d+) max\))?", s)
             if m:
                 info["humans"], info["bots"] = int(m.group(1)), int(m.group(2))
                 info["max_players"] = int(m.group(3)) if m.group(3) else None
+            if "hibernating" in s:
+                info["hibernating"] = "not hibernating" not in s
         elif s.startswith("version"):
             info["secure"] = " secure " in s + " "
         elif "loaded spawngroup" in s and "SV:" in s:
             m = re.search(r"\[1:\s*(\S+)\s*\|", s)
             if m:
                 info["map"] = m.group(1)
+        elif s.startswith("map ") and ":" in s and not info["map"]:
+            parts = s.split(":", 1)[1].split()
+            info["map"] = parts[0] if parts else None
+        m = CS2_PLAYER_RE.match(line)
+        if m:
+            if m.group(1) == CS2_PLACEHOLDER_ID or m.group(2) == "[NoChan]":
+                continue
+            bot = m.group(2) == "BOT"
+            info["players"].append({
+                "slot": m.group(1), "name": m.group(8), "steamid": None,
+                "connected": m.group(2), "ping": m.group(3), "loss": m.group(4),
+                "state": m.group(5), "rate": m.group(6), "addr": "" if bot else m.group(7), "bot": bot,
+            })
+            continue
         m = PLAYER_RE.search(line)
         if m:
             info["players"].append({
                 "slot": m.group(1), "name": m.group(2), "steamid": m.group(3),
                 "connected": m.group(4), "ping": m.group(5), "loss": m.group(6),
-                "state": m.group(7), "addr": m.group(8),
+                "state": m.group(7), "rate": None, "addr": m.group(8), "bot": m.group(3) == "BOT",
             })
+    if "humans" not in info and info["players"]:
+        info["bots"] = sum(1 for p in info["players"] if p["bot"])
+        info["humans"] = len(info["players"]) - info["bots"]
+    return info
+
+
+# ------------------------------------------------------------------ SteamIDs from the console log
+# CS2 `status` has no SteamID column and CounterStrikeSharp is not reliable on every CS2 build,
+# so SteamIDs come from the server's own console log (server started with -condebug):
+#   SV:  "Rev<0><[U:1:365848204]><>" STEAM USERID validated
+# The log is tailed incrementally and kept as name -> account id, then joined to status rows
+# by exact name. Anything ambiguous stays unknown: a wrong SteamID would ban the wrong player.
+STEAMID64_BASE = 76561197960265728
+CONSOLE_LOG = os.environ.get("CONSOLE_LOG", "").strip()
+CONSOLE_LOG_CANDIDATES = ("/cs2log/qconsole.log", os.path.join(CSGO_DIR, "qconsole.log"),
+                          os.path.join(CSGO_DIR, "console.log"))
+CONSOLE_LOG_BACKLOG = 4 * 1024 * 1024  # on first open, read at most this much of the tail
+STEAMLOG_GRACE = 180  # seconds an entry survives while its name is absent from status
+# "name<userid><[U:1:acct]><team>"; the name is greedy so names containing < or " still parse.
+_LOG_PLAYER = r'"(?P<name>.*)<(?P<uid>\d+)><\[U:1:(?P<acct>\d{1,10})\]><(?P<team>[^<>"]*)>"'
+STEAM_VALIDATED_RE = re.compile(_LOG_PLAYER + r"\s+STEAM USERID validated")
+STEAM_RENAME_RE = re.compile(_LOG_PLAYER + r'\s+changed name to\s+"(?P<new>.*)"\s*$')
+STEAM_DISCONNECT_RE = re.compile(_LOG_PLAYER + r"\s+disconnected\b")
+
+
+def steamid3_to_64(acct):
+    """[U:1:n] account id (int or str) -> SteamID64 string."""
+    return str(STEAMID64_BASE + int(acct))
+
+
+class SteamLog:
+    """Incremental reader of the CS2 console log that keeps name -> SteamID.
+
+    poll() reads only bytes appended since the last call, keeps a partial trailing line for
+    the next poll, and starts over (forgetting everything) when the file shrinks or is
+    replaced, which is what a server restart with -condebug does.
+    """
+
+    def __init__(self, paths, backlog=CONSOLE_LOG_BACKLOG, grace=STEAMLOG_GRACE, clock=time.time):
+        self.paths = tuple(p for p in paths if p)
+        self.backlog = backlog
+        self.grace = grace
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.path = None
+        self.ident = None
+        self.offset = 0
+        self.partial = b""
+        self.names = {}  # name -> {acct: last-seen timestamp}
+        self.error = None
+
+    def reset(self):
+        self.names = {}
+        self.partial = b""
+        self.offset = 0
+
+    # ---- parsing
+    def _remember(self, name, acct, now):
+        self.names.setdefault(name, {})[acct] = now
+
+    def _forget(self, name, acct):
+        accts = self.names.get(name)
+        if accts is not None:
+            accts.pop(acct, None)
+            if not accts:
+                self.names.pop(name, None)
+
+    def feed_line(self, line, now=None):
+        """Apply one log line. Returns True if it changed the mapping."""
+        if "<[U:1:" not in line:
+            return False
+        now = self.clock() if now is None else now
+        line = line.rstrip("\r\n")
+        m = STEAM_VALIDATED_RE.search(line)
+        if m:
+            self._remember(m.group("name"), int(m.group("acct")), now)
+            return True
+        m = STEAM_RENAME_RE.search(line)
+        if m:
+            acct = int(m.group("acct"))
+            self._forget(m.group("name"), acct)
+            self._remember(m.group("new"), acct, now)
+            return True
+        m = STEAM_DISCONNECT_RE.search(line)
+        if m:
+            self._forget(m.group("name"), int(m.group("acct")))
+            return True
+        return False
+
+    def feed_text(self, text, now=None):
+        for line in text.splitlines():
+            self.feed_line(line, now)
+
+    # ---- tailing
+    def _locate(self):
+        for p in self.paths:
+            if os.path.isfile(p):
+                return p
+        return None
+
+    def poll(self):
+        """Read whatever was appended to the log since the last poll. Never raises."""
+        with self.lock:
+            try:
+                self._poll_unlocked()
+                self.error = None
+            except OSError as exc:
+                self.error = "%s: %s" % (self.path or "console log", exc.strerror or exc.__class__.__name__)
+
+    def _poll_unlocked(self):
+        path = self._locate()
+        if path is None:
+            if self.path is not None:
+                self.reset()
+            self.path, self.ident = None, None
+            return
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            ident = (st.st_dev, st.st_ino)
+            if path != self.path or ident != self.ident or st.st_size < self.offset:
+                # new file, rotated, or truncated by a restart: old names no longer apply
+                self.reset()
+                self.path, self.ident = path, ident
+                if st.st_size > self.backlog:
+                    self.offset = st.st_size - self.backlog
+                    f.seek(self.offset)
+                    skipped = f.readline()  # drop the partial first line
+                    self.offset += len(skipped)
+            if st.st_size <= self.offset:
+                return
+            f.seek(self.offset)
+            data = f.read(st.st_size - self.offset)
+        self.offset += len(data)
+        data = self.partial + data
+        cut = data.rfind(b"\n")
+        if cut < 0:
+            self.partial = data
+            return
+        self.partial = data[cut + 1:]
+        self.feed_text(data[:cut + 1].decode("utf-8", errors="replace"))
+
+    # ---- join
+    def annotate(self, players, now=None):
+        """Fill steamid on status rows that lack one, by exact name. Returns how many were filled.
+
+        A name maps to a SteamID only if exactly one account was validated under it and exactly
+        one human row carries it. Entries whose name has been absent from status for longer
+        than the grace period are dropped, so stale names from old sessions don't linger.
+        """
+        now = self.clock() if now is None else now
+        with self.lock:
+            humans = [p for p in players if not p.get("bot")]
+            counts = {}
+            for p in humans:
+                counts[p.get("name")] = counts.get(p.get("name"), 0) + 1
+            for name in list(self.names):
+                if name in counts:
+                    for acct in self.names[name]:
+                        self.names[name][acct] = now
+                else:
+                    accts = self.names[name]
+                    for acct in [a for a, ts in accts.items() if now - ts > self.grace]:
+                        del accts[acct]
+                    if not accts:
+                        del self.names[name]
+            filled = 0
+            for p in humans:
+                if p.get("steamid"):
+                    continue
+                accts = self.names.get(p.get("name"))
+                if counts.get(p.get("name")) == 1 and accts and len(accts) == 1:
+                    acct = next(iter(accts))
+                    p["steamid"] = steamid3_to_64(acct)
+                    p["steamid3"] = "[U:1:%d]" % acct
+                    p["steamid_source"] = "log"
+                    filled += 1
+            return filled
+
+    def status(self):
+        with self.lock:
+            return {"log": self.path, "available": self.path is not None and self.error is None,
+                    "error": self.error, "known": sum(len(a) for a in self.names.values()),
+                    "searched": list(self.paths)}
+
+
+STEAMLOG = SteamLog((CONSOLE_LOG,) if CONSOLE_LOG else CONSOLE_LOG_CANDIDATES)
+
+
+def attach_steamids(info):
+    """Join log-derived SteamIDs onto parsed status rows; degrade to 'unknown' on any failure."""
+    try:
+        STEAMLOG.poll()
+        STEAMLOG.annotate(info.get("players") or [])
+    except Exception as exc:  # noqa: BLE001 - a log problem must never break /api/state
+        STEAMLOG.error = "steamid lookup failed: %s" % exc.__class__.__name__
+    info["steamlog"] = STEAMLOG.status()
     return info
 
 
 def parse_plugins(text):
-    """Parse `css_plugins list` output."""
+    """Parse `css_plugins list` output (CounterStrikeSharp 1.0.x).
+
+    Rows look like `  [#3:LOADED]: "Name" (1.2.3) by Author`; " by Author" is omitted when the plugin
+    has none, and an optional description / "Termination Reason: ..." line follows.
+    States: UNREGISTERED, LOADING, LOADED, UNLOADED.
+    """
     out = []
-    for line in text.splitlines():
-        m = re.search(r'\[#(\d+):(\w+)\]:\s*"([^"]+)"\s*\(([^)]*)\)\s*by\s*(.+)', line)
+    for line in (text or "").splitlines():
+        m = re.search(r'\[#(\d+):(\w+)\]:\s*"([^"]+)"\s*\(([^)]*)\)(?:\s*by\s*(.+))?', line)
         if m:
             out.append({"n": int(m.group(1)), "state": m.group(2), "name": m.group(3),
-                        "version": m.group(4), "author": m.group(5).strip()})
+                        "version": m.group(4), "author": (m.group(5) or "").strip()})
+        elif out and line.strip().startswith("Termination Reason:"):
+            out[-1]["reason"] = line.split(":", 1)[1].strip()
     return out
 
 
+# ------------------------------------------------------------------ cfg discovery (kus/cs2-modded-server layout)
+# kus loads per-mode plugins from plugins/disabled/<Name>/ via `css_plugins load` lines in
+# <mode>.cfg, and keeps switchable features in cfg/settings/enable_*.cfg / disable_*.cfg.
+# We read those files (never write them) to show which modes/toggles set a ConVar or load a plugin.
+CATEGORIES = ("Gameplay", "Warmup", "Network", "RCON", "Plugin")
+CFG_SCAN_MAX_FILES = 2000
+CFG_SCAN_MAX_DEPTH = 8
+# First words that are commands, not ConVar assignments.
+CFG_COMMANDS = {
+    "exec", "exec_after_map_start", "exec_after_delay", "exec_after_round_start", "echo", "say", "say_team",
+    "css_plugins", "meta", "changelevel", "map", "host_workshop_map", "ds_workshop_changelevel", "mp_warmup_end",
+    "mp_warmup_start", "mp_restartgame", "mp_bot_ai_bt_clear_cache", "bot_kick", "bot_add", "bot_add_t",
+    "bot_add_ct", "writeid", "writeip", "log", "mapgroup", "kickid", "banid", "addip", "alias", "bind", "wait",
+    "css_prac", "css_exitprac", "buddha",
+}
+ENGINE_PREFIXES = ("mp_", "sv_", "bot_", "tv_", "cash_", "ammo_", "weapon_", "ff_", "spec_", "cl_", "r_", "net_",
+                   "host_", "game_", "log_", "cs_", "engine_", "rcon", "mm_", "inferno_", "healthshot_")
+NETWORK_CVARS = re.compile(r"^(tv_|net_|sv_(min|max)(cmd|update)?rate|sv_hibernate|sv_lan|sv_downloadurl|sv_allow(up|down)load|"
+                           r"sv_visiblemaxplayers|sv_steamgroup|sv_region|sv_tags|sv_logecho|sv_logfile|sv_log_)")
+SECRET_NAME_RE = re.compile(r"(password|passwd|token|secret|apikey|api_key|setsteamaccount|authkey)", re.I)
+_catalog_lock = threading.Lock()
+
+
+def cfg_commands(text):
+    """Split cfg text into commands (token lists): // comments and ; separators outside quotes."""
+    out = []
+    for line in (text or "").splitlines():
+        toks, cur, quoted, have, i = [], [], False, False, 0
+        while i < len(line):
+            c = line[i]
+            if c == '"':
+                quoted, have = not quoted, True
+            elif not quoted and line.startswith("//", i):
+                break
+            elif not quoted and c in " \t;":
+                if have:
+                    toks.append("".join(cur))
+                cur, have = [], False
+                if c == ";" and toks:
+                    out.append(toks)
+                    toks = []
+            else:
+                cur.append(c)
+                have = True
+            i += 1
+        if have:
+            toks.append("".join(cur))
+        if toks:
+            out.append(toks)
+    return out
+
+
+def cvar_category(name):
+    n = name.lower()
+    if "warmup" in n:
+        return "Warmup"
+    if n.startswith(("sv_rcon", "rcon")):
+        return "RCON"
+    if NETWORK_CVARS.match(n):
+        return "Network"
+    if not n.startswith(ENGINE_PREFIXES):
+        return "Plugin"
+    return "Gameplay"
+
+
+def _cfg_rel(target):
+    """Normalise an exec target to a path relative to cfg/ ('settings/x.cfg'), or None if unsafe."""
+    t = str(target or "").strip().replace("\\", "/").lstrip("/")
+    if not t or ".." in t.split("/"):
+        return None
+    return t if t.lower().endswith(".cfg") else t + ".cfg"
+
+
+def _plugin_from_path(path):
+    """'plugins/disabled/Deathmatch/Deathmatch.dll' -> ('Deathmatch', True); bare names -> (name, None)."""
+    parts = [p for p in str(path).replace("\\", "/").split("/") if p]
+    if "plugins" in parts:
+        rest = parts[parts.index("plugins") + 1:]
+        disabled = bool(rest) and rest[0] == "disabled"
+        rest = rest[1:] if disabled else rest
+        if rest:
+            return (rest[0][:-4] if rest[0].lower().endswith(".dll") else rest[0]), disabled
+    if parts:
+        base = parts[-1]
+        return (base[:-4] if base.lower().endswith(".dll") else base), None
+    return None, None
+
+
+def parse_cfg_file(text):
+    """One cfg file -> ordered steps: ('set', cvar, value) | ('exec', rel) | ('load'|'unload', name, path) | ('meta', path)."""
+    steps = []
+
+    def handle(toks, depth=0):
+        if not toks or depth > 2:
+            return
+        first = toks[0].lower()
+        if first == "exec" and len(toks) > 1:
+            rel = _cfg_rel(toks[1])
+            if rel:
+                steps.append(("exec", rel))
+        elif first in ("exec_after_map_start", "exec_after_round_start", "exec_after_delay"):
+            # exec_after_delay <s> "cmd" | exec_after_delay <s> cmd args... | exec_after_map_start "cmd"
+            rest = toks[2:] if first == "exec_after_delay" else toks[1:]
+            if len(rest) == 1:
+                for cmd in cfg_commands(rest[0]):
+                    handle(cmd, depth + 1)
+            else:
+                handle(rest, depth + 1)
+        elif first == "css_plugins" and len(toks) > 2 and toks[1].lower() in ("load", "unload", "reload"):
+            if toks[1].lower() == "load":
+                name, _ = _plugin_from_path(toks[2])
+                steps.append(("load", name, toks[2]))
+            elif toks[1].lower() == "unload":
+                steps.append(("unload", toks[2], toks[2]))
+        elif first == "meta" and len(toks) > 2 and toks[1].lower() == "load":
+            steps.append(("meta", toks[2]))
+        elif (first not in CFG_COMMANDS and len(toks) > 1 and CVAR_NAME_RE.match(toks[0])
+              and not SECRET_NAME_RE.search(first) and first != "rcon_password"):
+            steps.append(("set", toks[0], toks[1]))
+    for toks in cfg_commands(text):
+        handle(toks)
+    return steps
+
+
+def _read_cfgs():
+    """{rel_path: steps} for every .cfg under cfg/ (bounded)."""
+    files = {}
+    if not os.path.isdir(CFG_DIR):
+        return files
+    for dirpath, dirs, names in os.walk(CFG_DIR):
+        rel_dir = os.path.relpath(dirpath, CFG_DIR)
+        if rel_dir.count(os.sep) >= 3:
+            dirs[:] = []
+        dirs.sort()
+        for fn in sorted(names):
+            if not fn.lower().endswith(".cfg") or len(files) >= CFG_SCAN_MAX_FILES:
+                continue
+            full = os.path.join(dirpath, fn)
+            try:
+                if os.path.getsize(full) > MAX_TEXT:
+                    continue
+                with open(full, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            rel = os.path.normpath(os.path.join(rel_dir, fn)).replace(os.sep, "/")
+            files[rel] = parse_cfg_file(text)
+    return files
+
+
+def _walk_cfg(files, start, acc, seen, depth=0):
+    """Follow exec chains from `start` in order, recording the effective ConVar values and plugin loads."""
+    key = start if start in files else next((k for k in files if k.lower() == start.lower()), None)
+    if key is None or key in seen or depth > CFG_SCAN_MAX_DEPTH:
+        return
+    seen.add(key)
+    acc["files"].append(key)
+    for step in files[key]:
+        if step[0] == "exec":
+            _walk_cfg(files, step[1], acc, seen, depth + 1)
+        elif step[0] == "set":
+            acc["set"][step[1]] = step[2]
+        elif step[0] == "load":
+            acc["load"].setdefault(step[1], step[2])
+        elif step[0] == "unload":
+            acc["unload"].append(step[1])
+        elif step[0] == "meta":
+            acc["meta"].append(step[1])
+
+
+def _effective(files, start):
+    acc = {"files": [], "set": {}, "load": {}, "unload": [], "meta": []}
+    _walk_cfg(files, start, acc, set())
+    return acc
+
+
+def build_cfg_catalog():
+    """Which ConVars/plugins each mode cfg and each cfg/settings toggle sets or loads."""
+    files = _read_cfgs()
+    modes = list_modes()
+    toggles = sorted(k for k in files if k.lower().startswith("settings/"))
+    cvars, plugins = {}, {}
+
+    def plug(name):
+        return plugins.setdefault(name, {"modes": [], "toggles": [], "server": [], "unload_names": [], "paths": []})
+
+    for kind, starts in (("server", ["server.cfg"]), ("modes", [m + ".cfg" for m in modes]), ("toggles", toggles)):
+        for start in starts:
+            label = start[:-4] if kind == "modes" else start
+            eff = _effective(files, start)
+            for name, value in eff["set"].items():
+                c = cvars.setdefault(name, {"category": cvar_category(name), "server": {}, "modes": {}, "toggles": {}})
+                c[kind][label] = value
+            for name, path in eff["load"].items():
+                p = plug(name)
+                if label not in p[kind]:
+                    p[kind].append(label)
+                if path not in p["paths"]:
+                    p["paths"].append(path)
+    # Pair settings/enable_X.cfg with disable_X.cfg: names it unloads are the css_plugins names
+    # of the plugins enable_X loads (e.g. RollTheDice <-> "Roll The Dice").
+    for t in toggles:
+        base = os.path.basename(t)
+        if not base.startswith("enable_"):
+            continue
+        off = os.path.join(os.path.dirname(t), "disable_" + base[len("enable_"):]).replace(os.sep, "/")
+        on_eff = _effective(files, t)
+        if off not in files or len(on_eff["load"]) != 1:
+            continue
+        (pname,) = on_eff["load"]
+        for n in _effective(files, off)["unload"]:
+            if n not in plug(pname)["unload_names"]:
+                plug(pname)["unload_names"].append(n)
+    toggle_info = []
+    for t in toggles:
+        eff = _effective(files, t)
+        toggle_info.append({"file": t, "loads": sorted(eff["load"]), "unloads": eff["unload"], "meta": eff["meta"],
+                            "sets": eff["set"]})
+    return {"modes": modes, "cvars": cvars, "plugins": plugins, "toggles": toggle_info, "files": len(files)}
+
+
+def cfg_catalog(fresh=False):
+    """Cached (60 s) build_cfg_catalog()."""
+    with _catalog_lock:
+        if fresh:
+            _cache.pop("cfgcat", None)
+        return cached("cfgcat", 60, build_cfg_catalog)
+
+
 def server_state():
-    """Cached (1.2s) live server status."""
+    """Cached (1.2s) live server status. Also feeds map changes to the saved-settings reapplier."""
     def build():
-        info = parse_status(rcon("status"))
+        try:
+            info = parse_status(rcon("status"))
+        except RconError:
+            note_map(None)
+            raise
+        note_map(info.get("map"))
+        attach_steamids(info)
         info["mode"] = current_mode()
         info["maps"] = len(cached("maps", 45, list_maps))
         info["modes"] = len(list_modes())
@@ -846,12 +1376,43 @@ def change_admin(data, action, sid, group, name):
 
 
 # ------------------------------------------------------------------ plugins
-def plugin_entries():
-    """Installed CSS plugins (enabled and disabled) annotated with live load state."""
+def match_loaded(items, loaded):
+    """Attach each `css_plugins list` entry to at most one plugin folder.
+
+    Order: exact normalised name, then a name the kus cfgs use for it (css_plugins unload "..."),
+    then a unique containment match (>= 5 chars, flagged fuzzy). Returns unmatched loaded entries.
+    """
+    free = list(loaded)
+
+    def take(pred):
+        for it in items:
+            if it["loaded"] is None:
+                hits = [x for x in free if pred(it, x)]
+                if len(hits) == 1:
+                    it["loaded"] = dict(hits[0])
+                    free.remove(hits[0])
+                    yield it
+    for it in take(lambda it, x: it["_key"] and normalise(x["name"]) == it["_key"]):
+        it["match"] = "exact"
+    for it in take(lambda it, x: normalise(x["name"]) in it["_aliases"]):
+        it["match"] = "cfg alias"
+    for it in take(lambda it, x: len(it["_key"]) >= 5 and (it["_key"] in normalise(x["name"]) or normalise(x["name"]) in it["_key"])):
+        it["match"] = "fuzzy"
+    return free
+
+
+def plugin_entries(fresh=False):
+    """Installed CSS plugins in the kus layout, annotated with which modes/toggles load them and live state.
+
+    plugins/<X>          -> loaded by CounterStrikeSharp on every map ("always")
+    plugins/disabled/<X> -> ignored by CSS unless a cfg runs css_plugins load (kus: per mode / toggle)
+    """
+    rcon_error = None
     try:
         loaded = parse_plugins(rcon("css_plugins list"))
-    except RconError:
-        loaded = []
+    except RconError as exc:
+        loaded, rcon_error = [], str(exc)
+    cat = cfg_catalog(fresh)
     items = []
     for base, enabled in ((PLUGINS_DIR, True), (DISABLED_DIR, False)):
         if not os.path.isdir(base):
@@ -860,11 +1421,43 @@ def plugin_entries():
             p = os.path.join(base, fn)
             if fn.startswith(".") or (enabled and fn == "disabled") or not (os.path.isdir(p) or fn.endswith(".dll")):
                 continue
-            stem = normalise(fn[:-4] if fn.endswith(".dll") else fn)
-            live = next((x for x in loaded if stem and (stem in normalise(x["name"]) or normalise(x["name"]) in stem)), None)
+            stem = fn[:-4] if fn.endswith(".dll") else fn
+            info = cat["plugins"].get(stem, {})
             items.append({"name": fn, "kind": "dir" if os.path.isdir(p) else "dll", "enabled": enabled,
-                          "size": dir_size(p), "loaded": live})
-    return {"plugins": items, "loaded": loaded, "dir": PLUGINS_DIR}
+                          "location": "plugins/" if enabled else "plugins/disabled/",
+                          "load_policy": "always" if enabled else ("per mode/toggle" if info else "not loaded by any cfg"),
+                          "size": dir_size(p), "loaded": None, "match": None,
+                          "modes": info.get("modes", []), "toggles": info.get("toggles", []),
+                          "server_cfg": bool(info.get("server")), "cfg_names": info.get("unload_names", []),
+                          "_key": normalise(stem), "_aliases": {normalise(n) for n in info.get("unload_names", [])}})
+    unmatched = match_loaded(items, loaded)
+    for it in items:
+        it.pop("_key")
+        it.pop("_aliases")
+    current = current_mode()
+    for it in items:
+        it["expected"] = it["enabled"] or current in it["modes"] or it["server_cfg"]
+    toggles = [t for t in cat["toggles"] if t["loads"] or t["unloads"] or t["meta"]]
+    return {"plugins": items, "loaded": loaded, "unmatched": unmatched, "dir": PLUGINS_DIR, "mode": current,
+            "toggles": toggles, "rcon_error": rcon_error, "scanned_at": int(time.time())}
+
+
+def plugin_dll(name):
+    """Relative css_plugins path for a plugin in plugins/disabled/ (kus layout), validated."""
+    path = plugin_path(name, False)
+    if not path:
+        raise ApiError(404, "plugin not found in plugins/disabled/")
+    if os.path.isfile(path) and name.endswith(".dll"):
+        return "plugins/disabled/" + name
+    dll = name + ".dll"
+    if not os.path.isfile(os.path.join(path, dll)):
+        dlls = sorted(f for f in os.listdir(path) if f.endswith(".dll"))
+        if len(dlls) != 1:
+            raise ApiError(409, "cannot tell which .dll to load in %s" % name)
+        dll = dlls[0]
+    if not re.fullmatch(r"[A-Za-z0-9_.\- ]{1,100}\.dll", dll):
+        raise ApiError(400, "unexpected .dll file name")
+    return "plugins/disabled/%s/%s" % (name, dll)
 
 
 def plugin_path(name, enabled):
@@ -1105,20 +1698,47 @@ def cvars_view(fresh=False):
         values = cached("cvars", CVAR_TTL, lambda: read_cvars(list(CVARS)))
     except RconError as exc:
         values, err = {}, str(exc)
-    groups = [{"name": g, "items": [dict({k: v for k, v in CVARS[it[0]].items() if k != "group"},
-                                         value=values.get(it[0])) for it in items]}
+    saved = get_settings()["cvars"]
+    found = cfg_catalog(fresh)
+
+    def item(name):
+        d = found["cvars"].get(name, {})
+        return dict({k: v for k, v in CVARS[name].items() if k != "group"}, value=values.get(name),
+                    saved={sc: vals[name] for sc, vals in saved.items() if name in vals},
+                    modes=d.get("modes", {}), toggles=d.get("toggles", {}), server=d.get("server", {}))
+    groups = [{"name": g, "category": CVAR_CATEGORY.get(g, "Gameplay"), "items": [item(it[0]) for it in items]}
               for g, items in CVAR_GROUPS]
-    return {"groups": groups, "ttl": CVAR_TTL, "error": err, "read_at": int(time.time())}
+    discovered = [dict(v, cvar=k) for k, v in sorted(found["cvars"].items()) if k not in CVARS]
+    return {"groups": groups, "ttl": CVAR_TTL, "error": err, "read_at": int(time.time()), "mode": current_mode(),
+            "categories": CATEGORIES, "discovered": discovered, "modes": found["modes"], "cfg_dir": CFG_DIR}
 
 
-def apply_cvars(req, wanted):
-    """Validate every requested change first (all-or-nothing), then apply and audit each."""
+def read_discovered(name):
+    """Live value of one ConVar found in the cfg files (read-only; secrets and commands refused)."""
+    name = str(name or "")
+    if name not in CVARS and name not in cfg_catalog()["cvars"]:
+        raise ApiError(400, "not a known ConVar from the allowlist or the cfg files")
+    return {"cvar": name, "value": parse_cvar(name, rcon(name))}
+
+
+def apply_cvars(req, wanted, persist=False, scope=None):
+    """Validate every requested change first (all-or-nothing), then apply and audit each.
+
+    persist=True also stores the values in DATA_DIR/settings.json under `scope`
+    ("*" = all modes, or a mode name) so they are re-applied after restarts/map changes.
+    """
     if not isinstance(wanted, dict) or not wanted:
         raise ApiError(400, 'body must be {"set": {"cvar": value, ...}}')
+    if persist:
+        scope = settings_scope(scope)
     unknown = [str(k)[:64] for k in wanted if k not in CVARS]
     if unknown:
         audit(req.email, "cvars rejected", False, "not allowlisted: " + ", ".join(unknown[:10]))
         raise ApiError(400, "not an editable setting: " + ", ".join(unknown[:10]), rejected=unknown[:50])
+    denied = [k for k in wanted if ROLE_RANK.get(req.role, 0) < ROLE_RANK[CVARS[k]["role"]]]
+    if denied:
+        audit(req.email, "cvars rejected", False, "owner only: " + ", ".join(denied[:10]))
+        raise ApiError(403, "only the owner can change: " + ", ".join(denied[:10]), rejected=denied[:50])
     plan = [(CVARS[k], coerce_cvar(CVARS[k], v)) for k, v in wanted.items()]
     before = (_cache.get("cvars") or (0, {}))[1]
     results = []
@@ -1137,7 +1757,216 @@ def apply_cvars(req, wanted):
     applied = read_cvars([s["cvar"] for s, _ in plan])
     for r in results:
         r["value"] = applied.get(r["cvar"])
-    return {"ok": True, "applied": results, "values": applied}
+    saved = None
+    if persist:
+        keep = {s["cvar"]: arg for s, arg in plan if s["type"] != "action"}
+        if keep:
+            update_settings(lambda d: d["cvars"].setdefault(scope, {}).update(keep))
+            audit(req.email, "settings save", True, "%s: %s" % (scope, ", ".join(sorted(keep))))
+        saved = {"scope": scope, "cvars": sorted(keep)}
+    return {"ok": True, "applied": results, "values": applied, "persisted": saved}
+
+
+# ------------------------------------------------------------------ saved settings
+# DATA_DIR/settings.json:
+#   {"version": 1, "auto_apply": true, "cvars": {"*": {"mp_freezetime": "5"}, "deathmatch": {...}}}
+# "*" applies in every mode; a mode key applies on top while that mode is current.
+# Older/hand-written files are accepted: missing keys get defaults, a flat {"cvars": {name: value}}
+# is read as all-modes, unknown top-level keys are kept on save.
+SETTINGS_VERSION = 1
+ALL_MODES = "*"
+REAPPLY_DELAY = 15  # seconds after a map change, so the mode cfg's exec_after_map_start runs first
+SCOPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
+CVAR_NAME_RE = re.compile(r"^[A-Za-z0-9_.]{1,64}$")
+_settings_lock = threading.Lock()
+_settings = [None]
+_reapply = {"map": None, "timer": None, "last": None}
+_reapply_lock = threading.Lock()
+
+
+def default_settings():
+    return {"version": SETTINGS_VERSION, "auto_apply": True, "cvars": {}}
+
+
+def _clean_values(raw):
+    """{cvar: value-as-string}, dropping anything that is not a plain name -> scalar pair."""
+    out = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(k, str) and CVAR_NAME_RE.match(k) and isinstance(v, (str, int, float, bool)):
+                out[k] = str(int(v)) if isinstance(v, bool) else str(v)
+    return out
+
+
+def load_settings():
+    """Read settings.json, tolerating a missing, older or corrupt file (a corrupt one is moved aside)."""
+    data = default_settings()
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return data
+    except (OSError, ValueError) as exc:
+        raw, err = None, exc.__class__.__name__
+    else:
+        err = None if isinstance(raw, dict) else "not a JSON object"
+    if err:
+        aside = "%s.corrupt-%d" % (SETTINGS_FILE, int(time.time()))
+        try:
+            os.replace(SETTINGS_FILE, aside)
+        except OSError:
+            aside = "(could not move)"
+        print("settings.json unreadable (%s); using defaults, old file at %s" % (err, aside), flush=True)
+        return data
+    data.update({k: v for k, v in raw.items() if k not in ("cvars", "auto_apply", "version")})
+    data["auto_apply"] = bool(raw.get("auto_apply", True))
+    cv = raw.get("cvars")
+    if isinstance(cv, dict) and cv and not any(isinstance(v, dict) for v in cv.values()):
+        cv = {ALL_MODES: cv}  # flat, unscoped form
+    if isinstance(cv, dict):
+        for scope, vals in cv.items():
+            if scope == ALL_MODES or (isinstance(scope, str) and SCOPE_RE.match(scope)):
+                vals = _clean_values(vals)
+                if vals:
+                    data["cvars"][scope] = vals
+    return data
+
+
+def save_settings(data):
+    """Atomically write settings.json (temp file in the same dir, fsync, rename)."""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    out = dict(data, version=SETTINGS_VERSION)
+    out["cvars"] = {k: v for k, v in data.get("cvars", {}).items() if v}
+    tmp = "%s.tmp-%d-%d" % (SETTINGS_FILE, os.getpid(), threading.get_ident())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(out, f, indent=2, sort_keys=True)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, SETTINGS_FILE)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def reload_settings():
+    """Load settings.json into memory (called on start)."""
+    with _settings_lock:
+        _settings[0] = load_settings()
+        return json.loads(json.dumps(_settings[0]))
+
+
+def get_settings():
+    """A copy of the in-memory settings (loaded on first use)."""
+    with _settings_lock:
+        if _settings[0] is None:
+            _settings[0] = load_settings()
+        return json.loads(json.dumps(_settings[0]))
+
+
+def update_settings(change):
+    """Apply change(copy) under the lock, save to disk, then swap it in. Returns the new settings."""
+    with _settings_lock:
+        if _settings[0] is None:
+            _settings[0] = load_settings()
+        data = json.loads(json.dumps(_settings[0]))
+        change(data)
+        save_settings(data)
+        _settings[0] = data
+        return json.loads(json.dumps(data))
+
+
+def settings_scope(scope):
+    """'*' (all modes), 'mode' (the current mode, or '*' if none is known) or an explicit mode name."""
+    scope = str(scope or ALL_MODES).strip()
+    if scope == "mode":
+        return current_mode() or ALL_MODES
+    if scope != ALL_MODES and not SCOPE_RE.match(scope):
+        raise ApiError(400, "scope must be '*', 'mode' or a mode name")
+    return scope
+
+
+def saved_plan(mode):
+    """[(cvar, arg)] to re-apply for `mode`: all-modes values, then that mode's, allowlisted and valid only."""
+    cv = get_settings()["cvars"]
+    merged = dict(cv.get(ALL_MODES, {}))
+    if mode:
+        merged.update(cv.get(mode, {}))
+    plan = []
+    for name in sorted(merged):
+        spec = CVARS.get(name)
+        if not spec or spec["type"] == "action":
+            continue
+        try:
+            plan.append((name, coerce_cvar(spec, merged[name])))
+        except ApiError:
+            continue
+    return plan
+
+
+def reapply_saved(reason, user="system"):
+    """Send every saved value for the current mode over RCON; audit the outcome."""
+    mode = current_mode()
+    plan = saved_plan(mode)
+    done, err = [], None
+    for name, arg in plan:
+        try:
+            rcon("%s %s" % (name, arg))
+            done.append(name)
+        except RconError as exc:
+            err = str(exc)
+            break
+    if plan:
+        audit(user, "reapply saved settings", err is None,
+              "%s; mode %s; %d/%d sent%s" % (reason, mode or "-", len(done), len(plan), ("; " + err) if err else ""))
+    _cache.pop("cvars", None)
+    result = {"reason": reason, "mode": mode, "planned": [n for n, _ in plan], "applied": done,
+              "error": err, "ts": int(time.time())}
+    with _reapply_lock:
+        _reapply["last"] = result
+    return result
+
+
+def _reapply_timer(reason):
+    with _reapply_lock:
+        _reapply["timer"] = None
+    try:
+        reapply_saved(reason)
+    except Exception as exc:  # noqa: BLE001
+        print("reapply failed: %r" % exc, flush=True)
+
+
+def schedule_reapply(reason, delay=None):
+    """Re-apply saved values after `delay` s (debounced) if auto-apply is on and anything is saved."""
+    s = get_settings()
+    if not s.get("auto_apply") or not any(s["cvars"].values()):
+        return False
+    with _reapply_lock:
+        if _reapply["timer"] is not None:
+            _reapply["timer"].cancel()
+        t = threading.Timer(REAPPLY_DELAY if delay is None else delay, _reapply_timer, args=(reason,))
+        t.daemon = True
+        _reapply["timer"] = t
+        t.start()
+    return True
+
+
+def note_map(map_name):
+    """Track the live map; a new map or the server coming back (after a restart) triggers a reapply."""
+    with _reapply_lock:
+        prev, _reapply["map"] = _reapply["map"], map_name
+    if map_name and map_name != prev:
+        return schedule_reapply(("map change to " if prev else "server reachable on ") + map_name)
+    return False
+
+
+def settings_view():
+    s = get_settings()
+    with _reapply_lock:
+        last, pending = _reapply["last"], _reapply["timer"] is not None
+    return {"path": SETTINGS_FILE, "auto_apply": s["auto_apply"], "cvars": s["cvars"], "mode": current_mode(),
+            "reapply_delay": REAPPLY_DELAY, "last_reapply": last, "reapply_pending": pending}
 
 
 # ------------------------------------------------------------------ routes
@@ -1177,9 +2006,12 @@ SIMPLE_GETS = (
     ("/api/version", "viewer", lambda req: {"version": APP_VERSION, "build": APP_BUILD, "started": int(STARTED),
                                             "uptime_s": int(time.time() - STARTED)}),
     ("/api/cvars", "viewer", lambda req: cvars_view(req.q("fresh") == "1")),
+    ("/api/settings", "viewer", lambda req: settings_view()),
+    ("/api/cvar", "viewer", lambda req: read_discovered(req.q("name"))),
+    ("/api/presets", "viewer", lambda req: presets_view(req.role)),
     ("/api/modes", "viewer", lambda req: {"modes": cached("modes", 60, list_modes), "current": current_mode()}),
     ("/api/plugins", "viewer", lambda req: {"plugins": parse_plugins(rcon("css_plugins list"))}),
-    ("/api/plugins/manage", "viewer", lambda req: plugin_entries()),
+    ("/api/plugins/manage", "viewer", lambda req: plugin_entries(req.q("fresh") == "1")),
     ("/api/metrics", "viewer", lambda req: metrics_report(int_arg(req.q("hours", "24"), 1, 168, 24))),
     ("/api/bans", "viewer", lambda req: {"bans": list_bans(), "files": [
         os.path.join(CFG_DIR, "banned_user.cfg"), os.path.join(CFG_DIR, "banned_ip.cfg")]}),
@@ -1231,7 +2063,12 @@ def api_cmd(req):
 
 @route("POST", "/api/map", "operator")
 def api_map(req):
-    target = str(req.body.get("map") or "").strip()
+    return change_map(req, req.body.get("map"))
+
+
+def change_map(req, target):
+    """changelevel to a known map, audited; saved settings are re-applied afterwards."""
+    target = str(target or "").strip()
     if target not in set(cached("maps", 45, list_maps)):
         raise ApiError(400, "unknown map")
     try:
@@ -1241,12 +2078,18 @@ def api_map(req):
         raise
     audit(req.email, "changelevel " + target, True)
     _cache.pop("state", None)
+    schedule_reapply("changelevel " + target)
     return {"ok": True, "output": out, "map": target}
 
 
 @route("POST", "/api/mode", "operator")
 def api_mode(req):
-    target = str(req.body.get("mode") or "").strip()
+    return switch_mode(req, req.body.get("mode"), bool(req.body.get("restart")))
+
+
+def switch_mode(req, target, restart):
+    """exec <mode>.cfg for a known mode, remember it, optionally restart the round."""
+    target = str(target or "").strip()
     if target not in set(cached("modes", 60, list_modes)):
         raise ApiError(400, "unknown mode")
     try:
@@ -1257,16 +2100,46 @@ def api_mode(req):
     set_mode(target)
     audit(req.email, "mode " + target, True)
     _cache.pop("cvars", None)
-    if req.body.get("restart"):
+    schedule_reapply("mode " + target)
+    if restart:
         rs = try_rcon("mp_restartgame 1")
         out += "\n" + rs
         audit(req.email, "mp_restartgame 1", not rs.startswith("(rcon unavailable"), "after mode " + target)
-    return {"ok": True, "output": out, "mode": target, "restarted": bool(req.body.get("restart"))}
+    return {"ok": True, "output": out, "mode": target, "restarted": bool(restart)}
 
 
 @route("POST", "/api/cvars", "operator")
 def api_cvars_post(req):
-    return apply_cvars(req, req.body.get("set"))
+    return apply_cvars(req, req.body.get("set"), bool(req.body.get("persist")), req.body.get("scope"))
+
+
+@route("POST", "/api/settings", "operator")
+def api_settings_post(req):
+    """{"forget": {"scope": "*", "names": [..]}} | {"reapply": true} | {"auto_apply": bool} (owner)."""
+    b, out = req.body, {}
+    if "auto_apply" in b:
+        if req.role != "admin":
+            raise ApiError(403, "only the owner can change auto-apply")
+        on = bool(b.get("auto_apply"))
+        update_settings(lambda d: d.update(auto_apply=on))
+        audit(req.email, "settings auto_apply %s" % ("on" if on else "off"), True)
+    if isinstance(b.get("forget"), dict):
+        scope = settings_scope(b["forget"].get("scope"))
+        names = [str(n) for n in (b["forget"].get("names") or []) if isinstance(n, str)][:200]
+
+        def drop(d):
+            vals = d["cvars"].get(scope, {})
+            for n in names or list(vals):
+                vals.pop(n, None)
+            if not vals:
+                d["cvars"].pop(scope, None)
+        update_settings(drop)
+        audit(req.email, "settings forget", True, "%s: %s" % (scope, ", ".join(names) or "all"))
+    if b.get("reapply"):
+        out["reapply"] = reapply_saved("manual", req.email)
+    view = settings_view()
+    view.update(out, ok=True)
+    return view
 
 
 @route("POST", "/api/moderation", "admin")
@@ -1346,6 +2219,157 @@ def api_control(req):
     raise ApiError(400, "unknown action")
 
 
+# ------------------------------------------------------------------ command presets
+# Each preset is a typed form for one real command. Params are validated here, never pasted
+# raw, so the free-form console's operator allowlist is not needed for them (except where noted).
+# param: (name, type, label, extra) with type int|text|userid|target|map|mode|bool|workshop.
+def _p(name, ptype, label, **extra):
+    return dict(extra, name=name, type=ptype, label=label)
+
+
+PRESETS = (
+    # group, id, label, role, params, command preview, help
+    ("Map", "map_change", "Change map", "operator", (_p("map", "map", "Map"),), "changelevel {map}",
+     "Moves everyone to the map. Saved settings are re-applied afterwards."),
+    ("Map", "map_workshop", "Load workshop map", "operator", (_p("id", "workshop", "Workshop ID"),),
+     "host_workshop_map {id}", "Server downloads the map and switches (needs a Steam Web API key)."),
+    ("Mode", "mode_switch", "Switch game mode", "operator",
+     (_p("mode", "mode", "Mode"), _p("restart", "bool", "Restart the round after switching", default=True)),
+     "exec {mode}.cfg ; mp_restartgame 1", "Same as a tile on the Modes tab."),
+    ("Restart", "restart_round", "Restart round / match", "operator",
+     (_p("seconds", "int", "Delay (s)", min=1, max=60, default=3),), "mp_restartgame {seconds}",
+     "Resets scores and money after the delay."),
+    ("Restart", "restart_warmup", "Back to warmup", "operator", (), "mp_warmup_start", "Restarts the warmup period."),
+    ("Warmup", "warmup_end", "End warmup", "operator", (), "mp_warmup_end", "Starts the match now."),
+    ("Warmup", "warmup_start", "Start warmup", "operator", (), "mp_warmup_start", ""),
+    ("Warmup", "warmup_hold", "Hold warmup", "operator", (), "mp_warmup_pausetimer 1",
+     "Keeps warmup running until someone ends it."),
+    ("Warmup", "warmup_release", "Resume warmup timer", "operator", (), "mp_warmup_pausetimer 0", ""),
+    ("Warmup", "warmup_time", "Set warmup length", "operator",
+     (_p("seconds", "int", "Seconds", min=0, max=3600, default=60),), "mp_warmuptime {seconds}", ""),
+    ("Match", "pause", "Pause match", "operator", (), "mp_pause_match", "Pauses at the next freeze time."),
+    ("Match", "unpause", "Unpause match", "operator", (), "mp_unpause_match", ""),
+    ("Match", "scramble", "Scramble teams", "operator", (), "mp_scrambleteams", ""),
+    ("Match", "swap", "Swap teams", "operator", (), "mp_swapteams", ""),
+    ("Match", "say", "Broadcast message", "operator", (_p("text", "text", "Message"),), "say {text}", ""),
+    ("Players", "kick", "Kick player", "operator",
+     (_p("target", "userid", "Userid (#) or SteamID"), _p("reason", "text", "Reason", optional=True)),
+     "kickid {target} {reason}", "Userids are in the Players tab."),
+    ("Players", "ban", "Ban SteamID / IP", "operator",
+     (_p("target", "target", "SteamID or IPv4"), _p("minutes", "int", "Minutes (0 = permanent)", min=0, max=525600,
+                                                      default=60)),
+     "banid {minutes} {target} ; writeid", "IPs use addip/writeip (owner only)."),
+    ("Players", "unban", "Unban SteamID / IP", "admin", (_p("target", "target", "SteamID or IPv4"),),
+     "removeid {target} ; writeid", ""),
+    ("Bots", "bot_add_t", "Add T bot", "operator", (), "bot_add_t", ""),
+    ("Bots", "bot_add_ct", "Add CT bot", "operator", (), "bot_add_ct", ""),
+    ("Bots", "bot_kick", "Kick all bots", "operator", (), "bot_kick", ""),
+    ("Bots", "bot_quota", "Set bot count", "operator", (_p("n", "int", "Bots", min=0, max=64, default=10),),
+     "bot_quota {n}", ""),
+    ("Info", "status", "Status", "operator", (), "status", ""),
+    ("Info", "plugins", "CSS plugins", "operator", (), "css_plugins list", ""),
+    ("Info", "maps", "Installed maps", "operator", (), "maps *", ""),
+    ("Info", "meta_list", "Metamod plugins", "admin", (), "meta list", ""),
+)
+PRESET_BY_ID = {p[1]: p for p in PRESETS}
+
+
+def presets_view(role):
+    rank = ROLE_RANK.get(role, 0)
+    return {"presets": [{"group": g, "id": i, "label": lab, "role": r, "params": list(ps), "command": cmd, "help": hlp,
+                         "allowed": rank >= ROLE_RANK[r]}
+                        for g, i, lab, r, ps, cmd, hlp in PRESETS]}
+
+
+def preset_args(params, raw):
+    """Validate preset arguments by type; returns {name: clean value}."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = {}
+    for p in params:
+        name, ptype, val = p["name"], p["type"], raw.get(p["name"], p.get("default"))
+        blank = val is None or str(val).strip() == ""
+        if blank and p.get("optional"):
+            out[name] = ""
+            continue
+        if blank and ptype != "bool":
+            raise ApiError(400, "%s is required" % p["label"])
+        if ptype == "int":
+            try:
+                num = int(str(val).strip())
+            except ValueError:
+                raise ApiError(400, "%s must be a whole number" % p["label"]) from None
+            if not p["min"] <= num <= p["max"]:
+                raise ApiError(400, "%s must be between %d and %d" % (p["label"], p["min"], p["max"]))
+            out[name] = num
+        elif ptype == "bool":
+            out[name] = val in (True, 1, "1", "true", "on", "yes")
+        elif ptype == "text":
+            out[name] = clean_text(val, 200)
+        elif ptype == "userid":
+            v = str(val).strip()
+            if not (STEAMID_RE.match(v) or USERID_RE.match(v)):
+                raise ApiError(400, "%s must be a userid (#12) or SteamID" % p["label"])
+            out[name] = v.lstrip("#")
+        elif ptype == "target":
+            out[name] = ban_target(val)[1]
+        elif ptype == "workshop":
+            v = str(val).strip()
+            if not re.fullmatch(r"\d{1,20}", v):
+                raise ApiError(400, "workshop IDs are digits only")
+            out[name] = v
+        elif ptype in ("map", "mode"):
+            out[name] = str(val).strip()  # checked against the live lists by change_map / switch_mode
+        else:
+            raise ApiError(500, "bad preset definition")
+    return out
+
+
+def run_preset(req, preset_id, raw_args):
+    """Run one preset for the user; returns {ok, preset, command, output}."""
+    p = PRESET_BY_ID.get(str(preset_id or ""))
+    if not p:
+        raise ApiError(404, "unknown preset")
+    _, pid, label, role, params, _, _ = p
+    if ROLE_RANK.get(req.role, 0) < ROLE_RANK[role]:
+        raise ApiError(403, "%s is restricted to the %s" % (label, "owner" if role == "admin" else role + "s"))
+    a = preset_args(params, raw_args)
+    if pid == "map_change":
+        r = change_map(req, a["map"])
+        return {"ok": True, "preset": pid, "command": "changelevel " + r["map"], "output": r["output"]}
+    if pid == "mode_switch":
+        r = switch_mode(req, a["mode"], a["restart"])
+        return {"ok": True, "preset": pid, "command": "exec %s.cfg" % r["mode"], "output": r["output"]}
+    if pid in ("ban", "unban"):
+        r = ban_change(req, "add" if pid == "ban" else "remove", a["target"], a.get("minutes", 0))
+        return {"ok": True, "preset": pid, "command": pid + " " + a["target"], "output": r["output"]}
+    if pid == "map_workshop":
+        cmd = "host_workshop_map " + a["id"]  # not in the operator allowlist; validated digits only
+        ok, reason = policy_check(cmd, "admin")  # still apply the blocked-word list
+        if not ok:
+            raise ApiError(403, reason, blocked=True)
+        try:
+            out = rcon(cmd)
+        except RconError as exc:
+            audit(req.email, cmd, False, str(exc))
+            raise
+        audit(req.email, cmd, True, "preset")
+        schedule_reapply("workshop map " + a["id"])
+        return {"ok": True, "preset": pid, "command": cmd, "output": out}
+    cmd = {
+        "restart_round": lambda: "mp_restartgame %d" % a["seconds"],
+        "warmup_time": lambda: "mp_warmuptime %d" % a["seconds"],
+        "say": lambda: "say " + a["text"],
+        "kick": lambda: ("kickid %s %s" % (a["target"], a["reason"])).strip(),
+        "bot_quota": lambda: "bot_quota %d" % a["n"],
+    }.get(pid, lambda: p[5])()
+    return {"ok": True, "preset": pid, "command": cmd, "output": run_cmd(req, cmd)}
+
+
+@route("POST", "/api/preset", "operator")
+def api_preset(req):
+    return run_preset(req, req.body.get("id"), req.body.get("args"))
+
+
 @route("POST", "/api/bans", "operator")
 def api_bans_post(req):
     action = str(req.body.get("action") or "")
@@ -1390,6 +2414,20 @@ def api_plugins_action(req):
         out = try_rcon("css_plugins unload " + name) if plugin_path(name, True) else ""
         move_plugin(name, False)
         result = {"disabled": name}
+    elif action == "load":
+        # kus per-mode plugins: load from plugins/disabled/ for this map only (nothing is moved).
+        rel = plugin_dll(name)
+        result, out = {"loaded": rel}, rcon('css_plugins load "%s"' % rel)
+    elif action == "unload":
+        live = str(b.get("loaded_name") or "")
+        if live not in {x["name"] for x in parse_plugins(rcon("css_plugins list"))}:
+            raise ApiError(404, "that plugin is not loaded")
+        result, out = {"unloaded": live}, rcon('css_plugins unload "%s"' % clean_text(live, 100))
+    elif action == "toggle":
+        f = str(b.get("file") or "")
+        if f not in {t["file"] for t in cfg_catalog()["toggles"]}:
+            raise ApiError(400, "not a cfg/settings toggle")
+        result, out = {"executed": f}, rcon("exec " + f)
     elif action == "delete":
         active = plugin_path(name, True)
         src = active or plugin_path(name, False)
@@ -1402,8 +2440,9 @@ def api_plugins_action(req):
         shutil.move(src, dst)
         result = {"trashed": dst}
     else:
-        raise ApiError(400, "action must be enable, disable, delete or upload")
-    audit(req.email, "plugin %s %s" % (action, name or "(zip)"), True, json.dumps(result)[:200])
+        raise ApiError(400, "action must be enable, disable, load, unload, toggle, delete or upload")
+    what = name or str(b.get("file") or b.get("loaded_name") or "")[:100] or "(zip)"
+    audit(req.email, "plugin %s %s" % (action, what), True, json.dumps(result)[:200])
     return dict(result, ok=True, output=out)
 
 

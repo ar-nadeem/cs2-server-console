@@ -1,0 +1,9 @@
+  List of all plugins currently loaded by CounterStrikeSharp: 6 plugins loaded.
+  [#1:LOADED]: "CS2Rcon" (1.0.0) by LordFetznschaedl
+  [#2:LOADED]: "SimpleAdmin" (1.6.1a) by daffyy & Dliix66
+    Manage server admins
+  [#3:LOADED]: "Deathmatch Core" (1.2.8) by Nocky
+  [#4:LOADED]: "Roll The Dice" (2.4.0)
+  [#5:UNLOADED]: "MatchZy" (0.8.7) by WD-
+    Termination Reason: plugin threw during load
+  [#6:LOADED]: "Mystery Plugin" (0.1) by someone
