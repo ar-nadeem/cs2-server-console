@@ -1,0 +1,9 @@
+Steam AppId(730) is valid
+SV:  Spawn Server: de_mirage
+SV:  Connection to Steam servers successful.
+SV:  "Rev<0><[U:1:365848204]><>" STEAM USERID validated
+SV:  Steam Net connection #1234 closed
+SV:  "Alice<1><[U:1:11111111]><>" STEAM USERID validated
+CSSharp: some unrelated plugin line <[U:1:999]> without the validated suffix
+SV:  "O'Neil [clan] <2><[U:1:22222222]><>" STEAM USERID validated
+L 12/05/2026 - 14:01:02: "Rezan<3><BOT><TERRORIST>" entered the game
