@@ -164,7 +164,9 @@ footer{max-width:1500px;margin:0 auto;padding:0 18px 22px;color:var(--tx3);font-
 
 <section class="tab" data-tab="Console"><div class="card">
   <h2>RCON console <span class="spacer"></span><span class="help" style="margin:0;text-transform:none;letter-spacing:0">press <span class="kbd">/</span> to focus · <span class="kbd">↑</span> history</span><button class="ghost sm" id="btnClear">Clear</button></h2>
-  <div class="btns" style="margin-bottom:8px" id="quick"></div>
+  <div class="help" style="margin:0 0 6px">Presets run real commands (hover a button to see it) with checked arguments, and are audited. The command line below still takes any RCON command your role allows.</div>
+  <div id="presets" style="margin-bottom:8px"></div>
+  <div id="presetForm" class="card hidden" style="margin-bottom:8px"></div>
   <div id="log"></div>
   <form class="row" id="cmdForm" style="margin-top:8px"><input id="cmd" autocomplete="off" spellcheck="false" placeholder="rcon command, e.g. status"><button>Send</button></form>
   <div class="help" id="cmdHelp"></div>
@@ -304,7 +306,7 @@ function readB64(file){return new Promise(function(res,rej){var fr=new FileReade
 
 /* ---------- shell ---------- */
 function showLogin(){S.me=null;S.timers.forEach(clearInterval);S.timers=[];['main','nav','btnLogout'].forEach(function(i){$(i).classList.add('hidden')});$('login').classList.remove('hidden');setText('whoami','')}
-function showMain(me){S.me=me;$('login').classList.add('hidden');['main','nav','btnLogout'].forEach(function(i){$(i).classList.remove('hidden')});setText('whoami',me.email+' · '+me.role);
+function showMain(me){S.me=me;S.presetsLoaded=false;$('login').classList.add('hidden');['main','nav','btnLogout'].forEach(function(i){$(i).classList.remove('hidden')});setText('whoami',me.email+' · '+me.role);
   document.querySelectorAll('[data-role]').forEach(function(e){e.classList.toggle('hidden',!can(e.getAttribute('data-role')))});
   fill('nav',TABS.map(function(t){return h('button',{text:t,'data-t':t,onclick:function(){show(t)}})}));
   show(location.hash?decodeURIComponent(location.hash.slice(1)):'Dashboard');tick();loadMetrics();loadVersion();loadBanList();
@@ -313,7 +315,7 @@ function showMain(me){S.me=me;$('login').classList.add('hidden');['main','nav','
 function show(t){if(TABS.indexOf(t)<0)t='Dashboard';S.tab=t;history.replaceState(null,'','#'+encodeURIComponent(t));
   document.querySelectorAll('nav button').forEach(function(b){b.classList.toggle('on',b.getAttribute('data-t')===t)});
   document.querySelectorAll('.tab').forEach(function(s){s.classList.toggle('on',s.getAttribute('data-tab')===t)});
-  ({Dashboard:loadMetrics,Modes:loadModes,Settings:function(){if(!Object.keys(S.cvf).length)loadCvars(false)},Players:loadBanList,Maps:loadMaps,'Mods / Plugins':loadPlugins,Config:loadFiles,'Admins & Bans':loadAdminsBans,Audit:loadAudit,Console:function(){$('cmd').focus()}}[t]||function(){})()}
+  ({Dashboard:loadMetrics,Modes:loadModes,Settings:function(){if(!Object.keys(S.cvf).length)loadCvars(false)},Players:loadBanList,Maps:loadMaps,'Mods / Plugins':loadPlugins,Config:loadFiles,'Admins & Bans':loadAdminsBans,Audit:loadAudit,Console:function(){if(!S.presetsLoaded)loadPresets();$('cmd').focus()}}[t]||function(){})()}
 function pill(id,label,val){var e=$(id);e.textContent='';e.appendChild(document.createTextNode(label+' '));e.appendChild(h('b',{text:val==null?'-':val}))}
 function tick(){api('/api/state').then(function(s){var n=s.humans!=null?s.humans:(s.players||[]).length;
   $('pLive').className='pill ok';setText('pLive','● live');pill('pHost','server',s.hostname);pill('pMap','map',s.map);pill('pPlayers','players',n+(s.max_players?'/'+s.max_players:''));pill('pMode','mode',s.mode?modeInfo(s.mode)[0]:null);
@@ -365,6 +367,33 @@ function loadMetrics(){var hrs=+$('mRange').value;api('/api/metrics?hours='+hrs)
 /* ---------- console ---------- */
 function logLine(t,c){var l=$('log');l.appendChild(h('div',{class:c||'',text:t}));while(l.childNodes.length>800)l.removeChild(l.firstChild);l.scrollTop=l.scrollHeight}
 function run(cmd){if(!cmd)return;S.hist.push(cmd);S.hi=S.hist.length;logLine('> '+cmd,'cmd');return api('/api/cmd',{cmd:cmd}).then(function(r){logLine(r.output||'(no output)')}).catch(function(e){logLine('! '+e.message,'err');toast(e.message,true)})}
+
+/* ---------- console presets ---------- */
+function loadPresets(){return api('/api/presets').then(function(r){var groups={},order=[];r.presets.forEach(function(p){if(!groups[p.group]){groups[p.group]=[];order.push(p.group)}groups[p.group].push(p)});
+  fill('presets',order.map(function(g){return h('div',{class:'row',style:'margin-bottom:4px;align-items:baseline'},[h('span',{class:'help',style:'margin:0;min-width:64px',text:g}),
+    h('div',{class:'btns',style:'flex:1'},groups[g].map(function(p){var b=h('button',{class:'ghost sm',text:p.label,title:p.command+(p.help?'\n'+p.help:'')+(p.allowed?'':'\n(needs '+(p.role==='admin'?'the owner':p.role)+')'),onclick:function(){presetOpen(p,b)}});
+      if(!p.allowed)b.disabled=true;return b}))])}));S.presetsLoaded=true}).catch(function(e){fill('presets',[h('div',{class:'empty',text:'Presets unavailable: '+e.message})])})}
+function presetPreview(p,vals){return p.command.replace(/\{(\w+)\}/g,function(_,k){var v=vals[k];return v===true?'1':v===false?'0':(v==null?'':String(v))}).replace(/\s+/g,' ').trim()}
+function presetRun(p,args,btn){return busy(btn,api('/api/preset',{id:p.id,args:args}).then(function(r){logLine('> '+r.command+'   ['+p.label+']','cmd');logLine((r.output||'').trim()||'(no output)');toast(p.label+' sent');
+    if(/^(map_|mode_)/.test(p.id))setTimeout(tick,1500);$('presetForm').classList.add('hidden')}).catch(function(e){logLine('! '+p.label+': '+e.message,'err');toast(e.message,true)}))}
+var PRESET_RISKY=/^(map_|mode_|restart|kick|ban|unban|scramble|swap|bot_kick)/;
+function presetOpen(p,btn){if(!p.params.length){if(!PRESET_RISKY.test(p.id))return presetRun(p,{},btn);
+    return ask(p.label+'?',(p.help?p.help+' ':'')+'Runs: '+p.command,{danger:true,ok:p.label}).then(function(ok){if(ok)presetRun(p,{},btn)})}
+  var box=$('presetForm'),get={},prev=h('code',{}),run=h('button',{text:'Run'});
+  function upd(){var v={};Object.keys(get).forEach(function(k){v[k]=get[k]()});prev.textContent=presetPreview(p,v)}
+  var fields=p.params.map(function(q){var inp;
+    if(q.type==='bool'){inp=h('input',{type:'checkbox'});inp.checked=q.default!==false;get[q.name]=function(){return inp.checked};inp.onchange=upd;return h('label',{class:'tog',style:'justify-content:flex-start'},[inp,q.label])}
+    if(q.type==='map'||q.type==='mode'){inp=h('select',{},[h('option',{value:'',text:'loading…'})]);get[q.name]=function(){return inp.value};inp.onchange=upd;
+      api(q.type==='map'?'/api/maps':'/api/modes').then(function(r){var list=q.type==='map'?r.maps:r.modes,cur=q.type==='map'?r.current:r.current;
+        inp.textContent='';list.forEach(function(m){var o=h('option',{value:m,text:m+(m===cur?'  (current)':'')});if(m===cur)o.selected=true;inp.appendChild(o)});upd()}).catch(function(e){toast(e.message,true)})}
+    else{inp=h('input',{type:q.type==='int'?'number':'text',min:q.min,max:q.max,value:q.default!=null?q.default:'',placeholder:q.optional?'optional':({userid:'#12 or STEAM_1:0:123',target:'STEAM_1:0:123, 7656119… or IPv4',workshop:'e.g. 3070290240'}[q.type]||'')});
+      get[q.name]=function(){return inp.value.trim()};inp.oninput=upd}
+    return h('div',{},[h('label',{class:'f',text:q.label}),inp])});
+  run.onclick=function(){var a={};Object.keys(get).forEach(function(k){a[k]=get[k]()});var go=function(){presetRun(p,a,run)};
+    if(PRESET_RISKY.test(p.id))ask(p.label+'?','Runs: '+presetPreview(p,a),{danger:true,ok:p.label}).then(function(ok){if(ok)go()});else go()};
+  fill('presetForm',[h('h2',{},[p.label,h('span',{class:'spacer'}),h('button',{class:'ghost sm',text:'Close',onclick:function(){box.classList.add('hidden')}})]),p.help?h('div',{class:'help',text:p.help}):null,
+    h('div',{class:'grid'},fields.map(function(f){return h('div',{class:'s3'},[f])})),h('div',{class:'row',style:'margin-top:10px'},[h('span',{class:'help',style:'margin:0;flex:1'},['Command: ',prev]),run])].filter(Boolean));
+  box.classList.remove('hidden');upd();var first=box.querySelector('input,select');if(first)first.focus()}
 
 /* ---------- players ---------- */
 var BAN_LEN=[['60','60 min'],['1440','1 day'],['10080','7 days'],['0','permanent']];
@@ -545,7 +574,6 @@ fill('ctlFixed',FIXED.map(function(f){return h('button',{class:'ghost sm',text:f
 $('sayForm').onsubmit=function(e){e.preventDefault();var t=$('sayText').value.trim();if(!t)return;act(e.submitter||this.querySelector('button'),api('/api/control',{action:'say',text:t}),'ctlOut','Message sent').then(function(r){if(r)$('sayText').value=''})};
 document.querySelectorAll('[data-act]').forEach(function(b){b.onclick=function(){var t=$('ctlTarget').value.trim();if(!t)return toast('Enter a userid or SteamID',true);
   control(b,{action:b.getAttribute('data-act'),target:t,minutes:+$('ctlMinutes').value||0},b.textContent+' '+t)}});
-fill('quick',['status','css_plugins list','maps *','timeleft','users'].map(function(c){return h('button',{class:'ghost sm',text:c,onclick:function(){run(c)}})}));
 $('cmdForm').onsubmit=function(e){e.preventDefault();var c=$('cmd').value.trim();$('cmd').value='';run(c)};
 $('cmd').onkeydown=function(e){if(e.key==='ArrowUp'&&S.hi>0){$('cmd').value=S.hist[--S.hi];e.preventDefault()}else if(e.key==='ArrowDown'){S.hi=Math.min(S.hist.length,S.hi+1);$('cmd').value=S.hist[S.hi]||''}};
 $('btnClear').onclick=function(){$('log').textContent=''};

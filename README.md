@@ -13,7 +13,10 @@ No frameworks, no database, no external CDNs: one `app.py` (standard library onl
 over time and cumulative player-hours.
 
 **Console** - persistent RCON connection, command history (up arrow), `/` to focus the input,
-output with secrets masked, and an audit trail of who ran what.
+output with secrets masked, and an audit trail of who ran what. Grouped command presets
+(map change, workshop map, mode switch, restart, warmup, pause/scramble/swap, kick/ban/unban,
+bots, info) each map to the real command shown on hover, take validated arguments and respect
+roles; free-form RCON stays available.
 
 **Players** - live list with ping, SteamID, copy-STEAMID, kick and ban (60 min to
 permanent) straight from the row.

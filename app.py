@@ -1744,6 +1744,7 @@ SIMPLE_GETS = (
     ("/api/cvars", "viewer", lambda req: cvars_view(req.q("fresh") == "1")),
     ("/api/settings", "viewer", lambda req: settings_view()),
     ("/api/cvar", "viewer", lambda req: read_discovered(req.q("name"))),
+    ("/api/presets", "viewer", lambda req: presets_view(req.role)),
     ("/api/modes", "viewer", lambda req: {"modes": cached("modes", 60, list_modes), "current": current_mode()}),
     ("/api/plugins", "viewer", lambda req: {"plugins": parse_plugins(rcon("css_plugins list"))}),
     ("/api/plugins/manage", "viewer", lambda req: plugin_entries()),
@@ -1798,7 +1799,12 @@ def api_cmd(req):
 
 @route("POST", "/api/map", "operator")
 def api_map(req):
-    target = str(req.body.get("map") or "").strip()
+    return change_map(req, req.body.get("map"))
+
+
+def change_map(req, target):
+    """changelevel to a known map, audited; saved settings are re-applied afterwards."""
+    target = str(target or "").strip()
     if target not in set(cached("maps", 45, list_maps)):
         raise ApiError(400, "unknown map")
     try:
@@ -1814,7 +1820,12 @@ def api_map(req):
 
 @route("POST", "/api/mode", "operator")
 def api_mode(req):
-    target = str(req.body.get("mode") or "").strip()
+    return switch_mode(req, req.body.get("mode"), bool(req.body.get("restart")))
+
+
+def switch_mode(req, target, restart):
+    """exec <mode>.cfg for a known mode, remember it, optionally restart the round."""
+    target = str(target or "").strip()
     if target not in set(cached("modes", 60, list_modes)):
         raise ApiError(400, "unknown mode")
     try:
@@ -1826,11 +1837,11 @@ def api_mode(req):
     audit(req.email, "mode " + target, True)
     _cache.pop("cvars", None)
     schedule_reapply("mode " + target)
-    if req.body.get("restart"):
+    if restart:
         rs = try_rcon("mp_restartgame 1")
         out += "\n" + rs
         audit(req.email, "mp_restartgame 1", not rs.startswith("(rcon unavailable"), "after mode " + target)
-    return {"ok": True, "output": out, "mode": target, "restarted": bool(req.body.get("restart"))}
+    return {"ok": True, "output": out, "mode": target, "restarted": bool(restart)}
 
 
 @route("POST", "/api/cvars", "operator")
@@ -1942,6 +1953,157 @@ def api_control(req):
         return ban_change(req, "add" if action == "ban" else "remove", b.get("target"),
                           int_arg(b.get("minutes"), 0, 525600, 0))
     raise ApiError(400, "unknown action")
+
+
+# ------------------------------------------------------------------ command presets
+# Each preset is a typed form for one real command. Params are validated here, never pasted
+# raw, so the free-form console's operator allowlist is not needed for them (except where noted).
+# param: (name, type, label, extra) with type int|text|userid|target|map|mode|bool|workshop.
+def _p(name, ptype, label, **extra):
+    return dict(extra, name=name, type=ptype, label=label)
+
+
+PRESETS = (
+    # group, id, label, role, params, command preview, help
+    ("Map", "map_change", "Change map", "operator", (_p("map", "map", "Map"),), "changelevel {map}",
+     "Moves everyone to the map. Saved settings are re-applied afterwards."),
+    ("Map", "map_workshop", "Load workshop map", "operator", (_p("id", "workshop", "Workshop ID"),),
+     "host_workshop_map {id}", "Server downloads the map and switches (needs a Steam Web API key)."),
+    ("Mode", "mode_switch", "Switch game mode", "operator",
+     (_p("mode", "mode", "Mode"), _p("restart", "bool", "Restart the round after switching", default=True)),
+     "exec {mode}.cfg ; mp_restartgame 1", "Same as a tile on the Modes tab."),
+    ("Restart", "restart_round", "Restart round / match", "operator",
+     (_p("seconds", "int", "Delay (s)", min=1, max=60, default=3),), "mp_restartgame {seconds}",
+     "Resets scores and money after the delay."),
+    ("Restart", "restart_warmup", "Back to warmup", "operator", (), "mp_warmup_start", "Restarts the warmup period."),
+    ("Warmup", "warmup_end", "End warmup", "operator", (), "mp_warmup_end", "Starts the match now."),
+    ("Warmup", "warmup_start", "Start warmup", "operator", (), "mp_warmup_start", ""),
+    ("Warmup", "warmup_hold", "Hold warmup", "operator", (), "mp_warmup_pausetimer 1",
+     "Keeps warmup running until someone ends it."),
+    ("Warmup", "warmup_release", "Resume warmup timer", "operator", (), "mp_warmup_pausetimer 0", ""),
+    ("Warmup", "warmup_time", "Set warmup length", "operator",
+     (_p("seconds", "int", "Seconds", min=0, max=3600, default=60),), "mp_warmuptime {seconds}", ""),
+    ("Match", "pause", "Pause match", "operator", (), "mp_pause_match", "Pauses at the next freeze time."),
+    ("Match", "unpause", "Unpause match", "operator", (), "mp_unpause_match", ""),
+    ("Match", "scramble", "Scramble teams", "operator", (), "mp_scrambleteams", ""),
+    ("Match", "swap", "Swap teams", "operator", (), "mp_swapteams", ""),
+    ("Match", "say", "Broadcast message", "operator", (_p("text", "text", "Message"),), "say {text}", ""),
+    ("Players", "kick", "Kick player", "operator",
+     (_p("target", "userid", "Userid (#) or SteamID"), _p("reason", "text", "Reason", optional=True)),
+     "kickid {target} {reason}", "Userids are in the Players tab."),
+    ("Players", "ban", "Ban SteamID / IP", "operator",
+     (_p("target", "target", "SteamID or IPv4"), _p("minutes", "int", "Minutes (0 = permanent)", min=0, max=525600,
+                                                      default=60)),
+     "banid {minutes} {target} ; writeid", "IPs use addip/writeip (owner only)."),
+    ("Players", "unban", "Unban SteamID / IP", "admin", (_p("target", "target", "SteamID or IPv4"),),
+     "removeid {target} ; writeid", ""),
+    ("Bots", "bot_add_t", "Add T bot", "operator", (), "bot_add_t", ""),
+    ("Bots", "bot_add_ct", "Add CT bot", "operator", (), "bot_add_ct", ""),
+    ("Bots", "bot_kick", "Kick all bots", "operator", (), "bot_kick", ""),
+    ("Bots", "bot_quota", "Set bot count", "operator", (_p("n", "int", "Bots", min=0, max=64, default=10),),
+     "bot_quota {n}", ""),
+    ("Info", "status", "Status", "operator", (), "status", ""),
+    ("Info", "plugins", "CSS plugins", "operator", (), "css_plugins list", ""),
+    ("Info", "maps", "Installed maps", "operator", (), "maps *", ""),
+    ("Info", "meta_list", "Metamod plugins", "admin", (), "meta list", ""),
+)
+PRESET_BY_ID = {p[1]: p for p in PRESETS}
+
+
+def presets_view(role):
+    rank = ROLE_RANK.get(role, 0)
+    return {"presets": [{"group": g, "id": i, "label": lab, "role": r, "params": list(ps), "command": cmd, "help": hlp,
+                         "allowed": rank >= ROLE_RANK[r]}
+                        for g, i, lab, r, ps, cmd, hlp in PRESETS]}
+
+
+def preset_args(params, raw):
+    """Validate preset arguments by type; returns {name: clean value}."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = {}
+    for p in params:
+        name, ptype, val = p["name"], p["type"], raw.get(p["name"], p.get("default"))
+        blank = val is None or str(val).strip() == ""
+        if blank and p.get("optional"):
+            out[name] = ""
+            continue
+        if blank and ptype != "bool":
+            raise ApiError(400, "%s is required" % p["label"])
+        if ptype == "int":
+            try:
+                num = int(str(val).strip())
+            except ValueError:
+                raise ApiError(400, "%s must be a whole number" % p["label"]) from None
+            if not p["min"] <= num <= p["max"]:
+                raise ApiError(400, "%s must be between %d and %d" % (p["label"], p["min"], p["max"]))
+            out[name] = num
+        elif ptype == "bool":
+            out[name] = val in (True, 1, "1", "true", "on", "yes")
+        elif ptype == "text":
+            out[name] = clean_text(val, 200)
+        elif ptype == "userid":
+            v = str(val).strip()
+            if not (STEAMID_RE.match(v) or USERID_RE.match(v)):
+                raise ApiError(400, "%s must be a userid (#12) or SteamID" % p["label"])
+            out[name] = v.lstrip("#")
+        elif ptype == "target":
+            out[name] = ban_target(val)[1]
+        elif ptype == "workshop":
+            v = str(val).strip()
+            if not re.fullmatch(r"\d{1,20}", v):
+                raise ApiError(400, "workshop IDs are digits only")
+            out[name] = v
+        elif ptype in ("map", "mode"):
+            out[name] = str(val).strip()  # checked against the live lists by change_map / switch_mode
+        else:
+            raise ApiError(500, "bad preset definition")
+    return out
+
+
+def run_preset(req, preset_id, raw_args):
+    """Run one preset for the user; returns {ok, preset, command, output}."""
+    p = PRESET_BY_ID.get(str(preset_id or ""))
+    if not p:
+        raise ApiError(404, "unknown preset")
+    _, pid, label, role, params, _, _ = p
+    if ROLE_RANK.get(req.role, 0) < ROLE_RANK[role]:
+        raise ApiError(403, "%s is restricted to the %s" % (label, "owner" if role == "admin" else role + "s"))
+    a = preset_args(params, raw_args)
+    if pid == "map_change":
+        r = change_map(req, a["map"])
+        return {"ok": True, "preset": pid, "command": "changelevel " + r["map"], "output": r["output"]}
+    if pid == "mode_switch":
+        r = switch_mode(req, a["mode"], a["restart"])
+        return {"ok": True, "preset": pid, "command": "exec %s.cfg" % r["mode"], "output": r["output"]}
+    if pid in ("ban", "unban"):
+        r = ban_change(req, "add" if pid == "ban" else "remove", a["target"], a.get("minutes", 0))
+        return {"ok": True, "preset": pid, "command": pid + " " + a["target"], "output": r["output"]}
+    if pid == "map_workshop":
+        cmd = "host_workshop_map " + a["id"]  # not in the operator allowlist; validated digits only
+        ok, reason = policy_check(cmd, "admin")  # still apply the blocked-word list
+        if not ok:
+            raise ApiError(403, reason, blocked=True)
+        try:
+            out = rcon(cmd)
+        except RconError as exc:
+            audit(req.email, cmd, False, str(exc))
+            raise
+        audit(req.email, cmd, True, "preset")
+        schedule_reapply("workshop map " + a["id"])
+        return {"ok": True, "preset": pid, "command": cmd, "output": out}
+    cmd = {
+        "restart_round": lambda: "mp_restartgame %d" % a["seconds"],
+        "warmup_time": lambda: "mp_warmuptime %d" % a["seconds"],
+        "say": lambda: "say " + a["text"],
+        "kick": lambda: ("kickid %s %s" % (a["target"], a["reason"])).strip(),
+        "bot_quota": lambda: "bot_quota %d" % a["n"],
+    }.get(pid, lambda: p[5])()
+    return {"ok": True, "preset": pid, "command": cmd, "output": run_cmd(req, cmd)}
+
+
+@route("POST", "/api/preset", "operator")
+def api_preset(req):
+    return run_preset(req, req.body.get("id"), req.body.get("args"))
 
 
 @route("POST", "/api/bans", "operator")
