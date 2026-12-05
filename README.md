@@ -19,8 +19,12 @@ output with secrets masked, and an audit trail of who ran what.
 permanent) straight from the row.
 
 **Settings** - grouped live ConVar editor (warmup, round, buy and freeze timers, match
-length, overtime, team balance, bots) read from the running server and applied with an
-allowlist so nothing dangerous can be written. Tick **save** when applying and the values are
+length, overtime, team balance, bots, economy, respawn, movement, voice, plus owner-only
+network/GOTV/RCON-protection groups) read from the running server and applied with an
+allowlist so nothing dangerous can be written. Filter by Gameplay / Warmup / Network / RCON.
+Each setting shows which mode cfgs set it (so you know what a map start will overwrite), and
+every other ConVar set in `cfg/` (server.cfg, kus mode cfgs, `cfg/settings/*.cfg` toggles)
+is listed read-only with its per-mode values and a live read button. Tick **save** when applying and the values are
 stored in `DATA_DIR/settings.json` (for all modes or just the current one) and sent again after
 a map change, mode switch or server restart.
 

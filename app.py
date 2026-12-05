@@ -113,6 +113,10 @@ CVAR_GROUPS = (
         ("mp_warmuptime", "int", 0, 3600, "Warmup length", "Seconds of warmup before the match starts."),
         ("mp_warmup_pausetimer", "bool", None, None, "Pause warmup timer", "Keep warmup running until someone ends it."),
         ("mp_warmup_start", "action", None, None, "Start warmup", "Runs mp_warmup_start now (puts the server back into warmup)."),
+        ("mp_warmup_end", "action", None, None, "End warmup", "Runs mp_warmup_end now (starts the match)."),
+        ("mp_warmuptime_all_players_connected", "int", 0, 3600, "Warmup when everyone is in (s)",
+         "Warmup length once all expected players have connected; 0 = no change."),
+        ("mp_do_warmup_period", "bool", None, None, "Warmup period", "Whether the match starts with a warmup at all."),
     )),
     ("Round", (
         ("mp_roundtime", "float", 0.1, 60, "Round time (min)", "Round length in minutes for modes without objectives."),
@@ -147,12 +151,69 @@ CVAR_GROUPS = (
          "normal = exactly N bots, fill = fill to N players, competitive/match = scale with humans.",
          ("normal", "fill", "competitive", "match")),
     )),
+    ("Economy", (
+        ("mp_startmoney", "int", 0, 65535, "Start money", "Money each player starts a half with."),
+        ("mp_maxmoney", "int", 0, 65535, "Max money", "Cap on a player's money."),
+        ("mp_afterroundmoney", "int", 0, 65535, "Money after round", "Extra money everyone gets at round end."),
+        ("mp_playercashawards", "bool", None, None, "Player cash awards", "Players earn money for kills and objectives."),
+        ("mp_teamcashawards", "bool", None, None, "Team cash awards", "Teams earn money for round wins/losses."),
+        ("mp_free_armor", "enum", None, None, "Free armor", "0 none, 1 kevlar, 2 kevlar + helmet.", ("0", "1", "2")),
+    )),
+    ("Respawn & damage", (
+        ("mp_respawn_on_death_t", "bool", None, None, "Respawn Ts", "Terrorists respawn after dying (deathmatch-style)."),
+        ("mp_respawn_on_death_ct", "bool", None, None, "Respawn CTs", "Counter-Terrorists respawn after dying."),
+        ("mp_respawn_immunitytime", "float", 0, 60, "Spawn protection (s)", "Seconds a respawned player is immune."),
+        ("sv_falldamage_scale", "float", 0, 10, "Fall damage scale", "Multiplier for fall damage; 0 = none."),
+        ("mp_solid_teammates", "enum", None, None, "Solid teammates", "0 pass through, 1 solid, 2 solid but no blocking.",
+         ("0", "1", "2")),
+    )),
+    ("Movement", (
+        ("sv_gravity", "float", 0, 4000, "Gravity", "World gravity; 800 is the default."),
+        ("sv_airaccelerate", "float", 0, 10000, "Air acceleration", "Air strafe acceleration (surf/bhop modes raise it)."),
+        ("sv_accelerate", "float", 0, 100, "Ground acceleration", "Ground acceleration; 5.5 is the default."),
+        ("sv_enablebunnyhopping", "bool", None, None, "Bunny hopping", "Remove the speed cap when chaining jumps."),
+        ("sv_autobunnyhopping", "bool", None, None, "Auto bunny hop", "Holding jump re-jumps automatically."),
+    )),
+    ("Voice & chat", (
+        ("sv_alltalk", "bool", None, None, "All talk", "Players hear the other team's voice chat."),
+        ("sv_deadtalk", "bool", None, None, "Dead talk", "Dead players can talk to living teammates."),
+        ("sv_full_alltalk", "bool", None, None, "Full all talk", "Everyone, including spectators, hears everyone."),
+        ("sv_talk_enemy_dead", "bool", None, None, "Hear dead enemies", "Living players hear dead enemies."),
+        ("sv_talk_enemy_living", "bool", None, None, "Hear living enemies", "Players hear living enemies."),
+    )),
+    ("Server & network", (
+        ("sv_hibernate_when_empty", "bool", None, None, "Hibernate when empty",
+         "Sleep when nobody is connected. Hibernating servers apply some commands late."),
+        ("sv_hibernate_postgame_delay", "int", 0, 3600, "Hibernate after match (s)", "Delay before hibernating after a match ends."),
+        ("sv_minrate", "int", 0, 10000000, "Min client rate", "Minimum bandwidth rate a client may use (bytes/s)."),
+        ("sv_maxrate", "int", 0, 10000000, "Max client rate", "Maximum bandwidth rate per client (bytes/s); 0 = unlimited."),
+    )),
+    ("GOTV", (
+        ("tv_enable", "bool", None, None, "GOTV", "Run the GOTV relay (takes a player slot; applies on map change)."),
+        ("tv_delay", "int", 0, 300, "GOTV delay (s)", "Broadcast delay."),
+        ("tv_autorecord", "bool", None, None, "Auto record demos", "Record every match to a demo file."),
+        ("tv_maxclients", "int", 0, 255, "GOTV viewers", "Maximum spectators on the GOTV relay."),
+        ("tv_delaymapchange", "bool", None, None, "Delay map change", "Wait for the broadcast to finish before changing map."),
+        ("tv_transmitall", "bool", None, None, "Transmit all", "Send the whole game so viewers can switch to any player."),
+    )),
+    ("RCON protection", (
+        ("sv_rcon_banpenalty", "int", 0, 1440, "Ban penalty (min)", "Minutes to ban an address after too many failed RCON logins; 0 = permanent."),
+        ("sv_rcon_maxfailures", "int", 1, 20, "Max failures", "Failed RCON logins before the ban."),
+        ("sv_rcon_minfailures", "int", 1, 20, "Min failures", "Failures within the window that trigger a ban."),
+        ("sv_rcon_minfailuretime", "int", 1, 3600, "Failure window (s)", "Window for counting failed logins."),
+    )),
 )
+# Category shown in the UI for each group (gameplay / warmup / network / RCON).
+CVAR_CATEGORY = {"Warmup": "Warmup", "Server & network": "Network", "GOTV": "Network", "RCON protection": "RCON"}
+# Settings that can lock people out or change the server's footprint: owner only.
+CVAR_ADMIN_GROUPS = {"Server & network", "GOTV", "RCON protection"}
 CVARS = {}
 for _g, _items in CVAR_GROUPS:
     for _it in _items:
         CVARS[_it[0]] = {"cvar": _it[0], "type": _it[1], "min": _it[2], "max": _it[3], "label": _it[4],
-                         "help": _it[5], "choices": list(_it[6]) if len(_it) > 6 else None, "group": _g}
+                         "help": _it[5], "choices": list(_it[6]) if len(_it) > 6 else None, "group": _g,
+                         "category": CVAR_CATEGORY.get(_g, "Gameplay"),
+                         "role": "admin" if _g in CVAR_ADMIN_GROUPS else "operator"}
 
 _audit_lock = threading.Lock()
 _mode_lock = threading.Lock()
@@ -674,6 +735,235 @@ def parse_plugins(text):
     return out
 
 
+# ------------------------------------------------------------------ cfg discovery (kus/cs2-modded-server layout)
+# kus loads per-mode plugins from plugins/disabled/<Name>/ via `css_plugins load` lines in
+# <mode>.cfg, and keeps switchable features in cfg/settings/enable_*.cfg / disable_*.cfg.
+# We read those files (never write them) to show which modes/toggles set a ConVar or load a plugin.
+CATEGORIES = ("Gameplay", "Warmup", "Network", "RCON", "Plugin")
+CFG_SCAN_MAX_FILES = 2000
+CFG_SCAN_MAX_DEPTH = 8
+# First words that are commands, not ConVar assignments.
+CFG_COMMANDS = {
+    "exec", "exec_after_map_start", "exec_after_delay", "exec_after_round_start", "echo", "say", "say_team",
+    "css_plugins", "meta", "changelevel", "map", "host_workshop_map", "ds_workshop_changelevel", "mp_warmup_end",
+    "mp_warmup_start", "mp_restartgame", "mp_bot_ai_bt_clear_cache", "bot_kick", "bot_add", "bot_add_t",
+    "bot_add_ct", "writeid", "writeip", "log", "mapgroup", "kickid", "banid", "addip", "alias", "bind", "wait",
+    "css_prac", "css_exitprac", "buddha",
+}
+ENGINE_PREFIXES = ("mp_", "sv_", "bot_", "tv_", "cash_", "ammo_", "weapon_", "ff_", "spec_", "cl_", "r_", "net_",
+                   "host_", "game_", "log_", "cs_", "engine_", "rcon", "mm_", "inferno_", "healthshot_")
+NETWORK_CVARS = re.compile(r"^(tv_|net_|sv_(min|max)(cmd|update)?rate|sv_hibernate|sv_lan|sv_downloadurl|sv_allow(up|down)load|"
+                           r"sv_visiblemaxplayers|sv_steamgroup|sv_region|sv_tags|sv_logecho|sv_logfile|sv_log_)")
+SECRET_NAME_RE = re.compile(r"(password|passwd|token|secret|apikey|api_key|setsteamaccount|authkey)", re.I)
+_catalog_lock = threading.Lock()
+
+
+def cfg_commands(text):
+    """Split cfg text into commands (token lists): // comments and ; separators outside quotes."""
+    out = []
+    for line in (text or "").splitlines():
+        toks, cur, quoted, have, i = [], [], False, False, 0
+        while i < len(line):
+            c = line[i]
+            if c == '"':
+                quoted, have = not quoted, True
+            elif not quoted and line.startswith("//", i):
+                break
+            elif not quoted and c in " \t;":
+                if have:
+                    toks.append("".join(cur))
+                cur, have = [], False
+                if c == ";" and toks:
+                    out.append(toks)
+                    toks = []
+            else:
+                cur.append(c)
+                have = True
+            i += 1
+        if have:
+            toks.append("".join(cur))
+        if toks:
+            out.append(toks)
+    return out
+
+
+def cvar_category(name):
+    n = name.lower()
+    if "warmup" in n:
+        return "Warmup"
+    if n.startswith(("sv_rcon", "rcon")):
+        return "RCON"
+    if NETWORK_CVARS.match(n):
+        return "Network"
+    if not n.startswith(ENGINE_PREFIXES):
+        return "Plugin"
+    return "Gameplay"
+
+
+def _cfg_rel(target):
+    """Normalise an exec target to a path relative to cfg/ ('settings/x.cfg'), or None if unsafe."""
+    t = str(target or "").strip().replace("\\", "/").lstrip("/")
+    if not t or ".." in t.split("/"):
+        return None
+    return t if t.lower().endswith(".cfg") else t + ".cfg"
+
+
+def _plugin_from_path(path):
+    """'plugins/disabled/Deathmatch/Deathmatch.dll' -> ('Deathmatch', True); bare names -> (name, None)."""
+    parts = [p for p in str(path).replace("\\", "/").split("/") if p]
+    if "plugins" in parts:
+        rest = parts[parts.index("plugins") + 1:]
+        disabled = bool(rest) and rest[0] == "disabled"
+        rest = rest[1:] if disabled else rest
+        if rest:
+            return (rest[0][:-4] if rest[0].lower().endswith(".dll") else rest[0]), disabled
+    if parts:
+        base = parts[-1]
+        return (base[:-4] if base.lower().endswith(".dll") else base), None
+    return None, None
+
+
+def parse_cfg_file(text):
+    """One cfg file -> ordered steps: ('set', cvar, value) | ('exec', rel) | ('load'|'unload', name, path) | ('meta', path)."""
+    steps = []
+
+    def handle(toks, depth=0):
+        if not toks or depth > 2:
+            return
+        first = toks[0].lower()
+        if first == "exec" and len(toks) > 1:
+            rel = _cfg_rel(toks[1])
+            if rel:
+                steps.append(("exec", rel))
+        elif first in ("exec_after_map_start", "exec_after_round_start", "exec_after_delay"):
+            # exec_after_delay <s> "cmd" | exec_after_delay <s> cmd args... | exec_after_map_start "cmd"
+            rest = toks[2:] if first == "exec_after_delay" else toks[1:]
+            if len(rest) == 1:
+                for cmd in cfg_commands(rest[0]):
+                    handle(cmd, depth + 1)
+            else:
+                handle(rest, depth + 1)
+        elif first == "css_plugins" and len(toks) > 2 and toks[1].lower() in ("load", "unload", "reload"):
+            if toks[1].lower() == "load":
+                name, _ = _plugin_from_path(toks[2])
+                steps.append(("load", name, toks[2]))
+            elif toks[1].lower() == "unload":
+                steps.append(("unload", toks[2], toks[2]))
+        elif first == "meta" and len(toks) > 2 and toks[1].lower() == "load":
+            steps.append(("meta", toks[2]))
+        elif (first not in CFG_COMMANDS and len(toks) > 1 and CVAR_NAME_RE.match(toks[0])
+              and not SECRET_NAME_RE.search(first) and first != "rcon_password"):
+            steps.append(("set", toks[0], toks[1]))
+    for toks in cfg_commands(text):
+        handle(toks)
+    return steps
+
+
+def _read_cfgs():
+    """{rel_path: steps} for every .cfg under cfg/ (bounded)."""
+    files = {}
+    if not os.path.isdir(CFG_DIR):
+        return files
+    for dirpath, dirs, names in os.walk(CFG_DIR):
+        rel_dir = os.path.relpath(dirpath, CFG_DIR)
+        if rel_dir.count(os.sep) >= 3:
+            dirs[:] = []
+        dirs.sort()
+        for fn in sorted(names):
+            if not fn.lower().endswith(".cfg") or len(files) >= CFG_SCAN_MAX_FILES:
+                continue
+            full = os.path.join(dirpath, fn)
+            try:
+                if os.path.getsize(full) > MAX_TEXT:
+                    continue
+                with open(full, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            rel = os.path.normpath(os.path.join(rel_dir, fn)).replace(os.sep, "/")
+            files[rel] = parse_cfg_file(text)
+    return files
+
+
+def _walk_cfg(files, start, acc, seen, depth=0):
+    """Follow exec chains from `start` in order, recording the effective ConVar values and plugin loads."""
+    key = start if start in files else next((k for k in files if k.lower() == start.lower()), None)
+    if key is None or key in seen or depth > CFG_SCAN_MAX_DEPTH:
+        return
+    seen.add(key)
+    acc["files"].append(key)
+    for step in files[key]:
+        if step[0] == "exec":
+            _walk_cfg(files, step[1], acc, seen, depth + 1)
+        elif step[0] == "set":
+            acc["set"][step[1]] = step[2]
+        elif step[0] == "load":
+            acc["load"].setdefault(step[1], step[2])
+        elif step[0] == "unload":
+            acc["unload"].append(step[1])
+        elif step[0] == "meta":
+            acc["meta"].append(step[1])
+
+
+def _effective(files, start):
+    acc = {"files": [], "set": {}, "load": {}, "unload": [], "meta": []}
+    _walk_cfg(files, start, acc, set())
+    return acc
+
+
+def build_cfg_catalog():
+    """Which ConVars/plugins each mode cfg and each cfg/settings toggle sets or loads."""
+    files = _read_cfgs()
+    modes = list_modes()
+    toggles = sorted(k for k in files if k.lower().startswith("settings/"))
+    cvars, plugins = {}, {}
+
+    def plug(name):
+        return plugins.setdefault(name, {"modes": [], "toggles": [], "server": [], "unload_names": [], "paths": []})
+
+    for kind, starts in (("server", ["server.cfg"]), ("modes", [m + ".cfg" for m in modes]), ("toggles", toggles)):
+        for start in starts:
+            label = start[:-4] if kind == "modes" else start
+            eff = _effective(files, start)
+            for name, value in eff["set"].items():
+                c = cvars.setdefault(name, {"category": cvar_category(name), "server": {}, "modes": {}, "toggles": {}})
+                c[kind][label] = value
+            for name, path in eff["load"].items():
+                p = plug(name)
+                if label not in p[kind]:
+                    p[kind].append(label)
+                if path not in p["paths"]:
+                    p["paths"].append(path)
+    # Pair settings/enable_X.cfg with disable_X.cfg: names it unloads are the css_plugins names
+    # of the plugins enable_X loads (e.g. RollTheDice <-> "Roll The Dice").
+    for t in toggles:
+        base = os.path.basename(t)
+        if not base.startswith("enable_"):
+            continue
+        off = os.path.join(os.path.dirname(t), "disable_" + base[len("enable_"):]).replace(os.sep, "/")
+        on_eff = _effective(files, t)
+        if off not in files or len(on_eff["load"]) != 1:
+            continue
+        (pname,) = on_eff["load"]
+        for n in _effective(files, off)["unload"]:
+            if n not in plug(pname)["unload_names"]:
+                plug(pname)["unload_names"].append(n)
+    toggle_info = []
+    for t in toggles:
+        eff = _effective(files, t)
+        toggle_info.append({"file": t, "loads": sorted(eff["load"]), "unloads": eff["unload"], "meta": eff["meta"],
+                            "sets": eff["set"]})
+    return {"modes": modes, "cvars": cvars, "plugins": plugins, "toggles": toggle_info, "files": len(files)}
+
+
+def cfg_catalog(fresh=False):
+    """Cached (60 s) build_cfg_catalog()."""
+    with _catalog_lock:
+        if fresh:
+            _cache.pop("cfgcat", None)
+        return cached("cfgcat", 60, build_cfg_catalog)
+
+
 def server_state():
     """Cached (1.2s) live server status. Also feeds map changes to the saved-settings reapplier."""
     def build():
@@ -1145,12 +1435,26 @@ def cvars_view(fresh=False):
     except RconError as exc:
         values, err = {}, str(exc)
     saved = get_settings()["cvars"]
-    groups = [{"name": g, "items": [dict({k: v for k, v in CVARS[it[0]].items() if k != "group"},
-                                         value=values.get(it[0]),
-                                         saved={sc: vals[it[0]] for sc, vals in saved.items() if it[0] in vals})
-                                    for it in items]}
+    found = cfg_catalog(fresh)
+
+    def item(name):
+        d = found["cvars"].get(name, {})
+        return dict({k: v for k, v in CVARS[name].items() if k != "group"}, value=values.get(name),
+                    saved={sc: vals[name] for sc, vals in saved.items() if name in vals},
+                    modes=d.get("modes", {}), toggles=d.get("toggles", {}), server=d.get("server", {}))
+    groups = [{"name": g, "category": CVAR_CATEGORY.get(g, "Gameplay"), "items": [item(it[0]) for it in items]}
               for g, items in CVAR_GROUPS]
-    return {"groups": groups, "ttl": CVAR_TTL, "error": err, "read_at": int(time.time()), "mode": current_mode()}
+    discovered = [dict(v, cvar=k) for k, v in sorted(found["cvars"].items()) if k not in CVARS]
+    return {"groups": groups, "ttl": CVAR_TTL, "error": err, "read_at": int(time.time()), "mode": current_mode(),
+            "categories": CATEGORIES, "discovered": discovered, "modes": found["modes"], "cfg_dir": CFG_DIR}
+
+
+def read_discovered(name):
+    """Live value of one ConVar found in the cfg files (read-only; secrets and commands refused)."""
+    name = str(name or "")
+    if name not in CVARS and name not in cfg_catalog()["cvars"]:
+        raise ApiError(400, "not a known ConVar from the allowlist or the cfg files")
+    return {"cvar": name, "value": parse_cvar(name, rcon(name))}
 
 
 def apply_cvars(req, wanted, persist=False, scope=None):
@@ -1167,6 +1471,10 @@ def apply_cvars(req, wanted, persist=False, scope=None):
     if unknown:
         audit(req.email, "cvars rejected", False, "not allowlisted: " + ", ".join(unknown[:10]))
         raise ApiError(400, "not an editable setting: " + ", ".join(unknown[:10]), rejected=unknown[:50])
+    denied = [k for k in wanted if ROLE_RANK.get(req.role, 0) < ROLE_RANK[CVARS[k]["role"]]]
+    if denied:
+        audit(req.email, "cvars rejected", False, "owner only: " + ", ".join(denied[:10]))
+        raise ApiError(403, "only the owner can change: " + ", ".join(denied[:10]), rejected=denied[:50])
     plan = [(CVARS[k], coerce_cvar(CVARS[k], v)) for k, v in wanted.items()]
     before = (_cache.get("cvars") or (0, {}))[1]
     results = []
@@ -1435,6 +1743,7 @@ SIMPLE_GETS = (
                                             "uptime_s": int(time.time() - STARTED)}),
     ("/api/cvars", "viewer", lambda req: cvars_view(req.q("fresh") == "1")),
     ("/api/settings", "viewer", lambda req: settings_view()),
+    ("/api/cvar", "viewer", lambda req: read_discovered(req.q("name"))),
     ("/api/modes", "viewer", lambda req: {"modes": cached("modes", 60, list_modes), "current": current_mode()}),
     ("/api/plugins", "viewer", lambda req: {"plugins": parse_plugins(rcon("css_plugins list"))}),
     ("/api/plugins/manage", "viewer", lambda req: plugin_entries()),

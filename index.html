@@ -34,7 +34,7 @@ main{padding:16px 18px 40px;max-width:1500px;margin:0 auto}
 button{font:inherit;font-size:13px;background:var(--acc2);color:#fff;border:1px solid var(--acc);border-radius:8px;padding:7px 12px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:background .15s}
 button:hover{background:var(--acc)}button.ghost{background:var(--card2);border-color:var(--line2);color:var(--tx)}button.ghost:hover{background:#1d2836}
 button.danger{background:#6d2424;border-color:#a33}button.danger:hover{background:#8a2c2c}
-button.sm{padding:4px 9px;font-size:12px}button:disabled{opacity:.5;cursor:wait}
+button.sm{padding:4px 9px;font-size:12px}button.ghost.on{border-color:var(--acc);color:#fff;background:#4c8dff22}button:disabled{opacity:.5;cursor:wait}
 button.busy::before{content:"";width:11px;height:11px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 input,select,textarea{font:inherit;font-size:13px;background:#0b1017;color:var(--tx);border:1px solid var(--line2);border-radius:8px;padding:7px 10px;width:100%;min-width:0}
@@ -158,6 +158,7 @@ footer{max-width:1500px;margin:0 auto;padding:0 18px 22px;color:var(--tx3);font-
     <label class="tog" data-role="admin" style="text-transform:none;letter-spacing:0"><input type="checkbox" id="cvAuto"> re-apply automatically</label>
     <button class="ghost sm" id="btnCvReapply" data-role="operator">Re-apply now</button></h2>
     <div class="help" id="cvSavedHelp"></div><div id="cvSaved"></div></div>
+  <div class="btns" id="cvCats" style="margin-bottom:12px"></div>
   <div class="grid" id="cvGroups"><div class="card s12 empty">Loading…</div></div>
 </section>
 
@@ -427,10 +428,16 @@ function changeMap(btn,m){if(!m)return;ask('Change map to '+m+'?','Every player 
 
 /* ---------- settings (cvars) ---------- */
 function cvStr(it,v){return v==null?'':it.type==='bool'?(v?'1':'0'):String(v)}
-function cvField(it,group){var admin=can('operator'),inp,f={it:it,group:group,orig:cvStr(it,it.value)};
+/* "Set by mode cfg: deathmatch 0 · comp 15" so people know which modes overwrite a value on map start. */
+function cvModes(it){var m=it.modes||{},ks=Object.keys(m).sort(),cur=S.cvMode,sv=it.server||{},out=[];
+  if(Object.keys(sv).length)out.push(h('span',{class:'tag',title:'Set in server.cfg (every mode)',text:'server.cfg '+sv['server.cfg']}));
+  ks.forEach(function(k){out.push(h('span',{class:'tag'+(k===cur?' warn':''),title:k===cur?'Current mode: its cfg sets this on every map start':'Set by '+k+'.cfg',text:k+' '+m[k]}))});
+  var tg=Object.keys(it.toggles||{});if(tg.length)out.push(h('span',{class:'tag',title:tg.map(function(t){return t+' = '+it.toggles[t]}).join('\n'),text:tg.length+' toggle'+(tg.length>1?'s':'')}));
+  return h('div',{class:'help',style:'grid-column:1/-1;margin:0'},out.length?[ks.length?'Set by mode cfg: ':'Applies to all modes (no mode cfg sets it). '].concat(out):['Applies to all modes (no mode cfg sets it).'])}
+function cvField(it,group){var admin=can(it.role||'operator'),inp,f={it:it,group:group,orig:cvStr(it,it.value)};
   if(it.type==='action'){var b=h('button',{class:'ghost sm',text:'Run '+it.cvar,onclick:function(){var btn=this;ask(it.label+'?',it.help,{ok:'Run'}).then(function(ok){
       if(ok)act(btn,api('/api/cvars',{set:(function(o){o[it.cvar]='1';return o})({})}),null,it.cvar+' sent')})}});if(!admin)b.disabled=true;
-    return h('div',{class:'cvf'},[h('div',{class:'lab'},[it.label,h('code',{text:it.cvar})]),h('div',{style:'text-align:right'},[b]),h('div',{class:'help',text:it.help})])}
+    return h('div',{class:'cvf'},[h('div',{class:'lab'},[it.label,h('code',{text:it.cvar})]),h('div',{style:'text-align:right'},[b]),h('div',{class:'help',text:it.help}),cvModes(it)])}
   if(it.type==='bool'){inp=h('input',{type:'checkbox'});var txt=h('span');f.get=function(){return inp.checked?'1':'0'};f.set=function(v){inp.checked=v==='1';txt.textContent=v===''?'unknown':inp.checked?'on':'off'};
     f.ctl=h('label',{class:'tog'},[txt,inp]);inp.onchange=function(){txt.textContent=inp.checked?'on':'off';cvMark(f)}}
   else if(it.type==='enum'){inp=h('select',{},it.choices.map(function(c){return h('option',{value:c,text:c})}));f.get=function(){return inp.value};f.set=function(v){inp.value=v};f.ctl=inp;inp.onchange=function(){cvMark(f)}}
@@ -439,22 +446,38 @@ function cvField(it,group){var admin=can('operator'),inp,f={it:it,group:group,or
   inp.disabled=!admin;f.inp=inp;f.set(f.orig);
   var range=it.min!=null?' Range '+it.min+'–'+it.max+'.':'';
   var sv=Object.keys(it.saved||{}).map(function(sc){return h('span',{class:'tag ok',title:'Saved in the console and re-applied after a map change or restart',text:'saved '+it.saved[sc]+' / '+(sc==='*'?'all modes':sc)})});
-  f.el=h('div',{class:'cvf'},[h('div',{class:'lab'},[it.label,h('code',{text:it.cvar})].concat(sv)),f.ctl,h('div',{class:'help',text:it.help+range+(it.value==null?' (server did not report a value)':'')})]);
+  f.el=h('div',{class:'cvf'},[h('div',{class:'lab'},[it.label,h('code',{text:it.cvar})].concat(sv)),f.ctl,h('div',{class:'help',text:it.help+range+(it.value==null?' (server did not report a value)':'')}),cvModes(it)]);
   S.cvf[it.cvar]=f;return f.el}
 function cvDirty(f){var v=f.get();if(f.it.type==='int'||f.it.type==='float')return v!==''&&(f.orig===''||+v!==+f.orig);return v!==f.orig}
 function cvMark(f){f.el.classList.toggle('dirty',cvDirty(f));cvGroupState(f.group)}
 function cvGroupFields(g){return Object.keys(S.cvf).map(function(k){return S.cvf[k]}).filter(function(f){return f.group===g})}
 function cvGroupState(g){var n=cvGroupFields(g).filter(cvDirty).length,c=S.cvg[g];if(!c)return;c.apply.disabled=!n;c.count.textContent=n?n+' unsaved':'';c.count.classList.toggle('hidden',!n)}
 function cvSetOrig(name,v,raw){var f=S.cvf[name];if(!f||!f.get)return;f.orig=raw!=null?String(raw):cvStr(f.it,v);if(raw==null)f.it.value=v;f.set(f.orig);f.el.classList.remove('dirty')}
-function renderCvars(r){S.cvf={};S.cvg={};var admin=can('operator');
+function renderCvars(r){S.cvf={};S.cvg={};S.cvMode=r.mode;S.cvDisc=r.discovered||[];
+  fill('cvCats',['All'].concat(r.categories||[]).map(function(c){return h('button',{class:'ghost sm'+((S.cvCat||'All')===c?' on':''),text:c,onclick:function(){S.cvCat=c;cvFilter()}})}));
   fill('cvGroups',(r.error?[h('div',{class:'card s12'},[h('span',{class:'tag bad',text:'RCON'}),' Could not read values: '+r.error])]:[]).concat(r.groups.map(function(g){
+    var role=(g.items[0]||{}).role||'operator',admin=can(role);
     var apply=h('button',{text:'Apply changes',onclick:function(){cvApply(g.name,this)}}),count=h('span',{class:'tag warn hidden'});apply.disabled=true;
     var reset=h('button',{class:'ghost',text:'Reset to current',title:'Discard edits and re-read from the server',onclick:function(){cvReset(g.name,this)}});
     var save=h('input',{type:'checkbox',title:'Store the applied values so they come back after restarts'}),scope=h('select',{style:'width:auto;padding:4px 6px;font-size:12px'},
       [h('option',{value:'*',text:'all modes'}),h('option',{value:'mode',text:'this mode'+(r.mode?' ('+r.mode+')':'')})]);
     S.cvg[g.name]={apply:apply,count:count,save:save,scope:scope};
-    return h('div',{class:'card s6'},[h('h2',{},[g.name,count]),h('div',{},g.items.map(function(it){return cvField(it,g.name)})),
-      h('div',{class:'btns',style:'margin-top:12px;justify-content:flex-end;align-items:center'},admin?[h('label',{class:'tog'},[save,'save for']),scope,reset,apply]:[reset,h('span',{class:'help',style:'margin:0',text:'Read-only: only the owner can change settings.'})])])})))}
+    return h('div',{class:'card s6','data-cat':g.category},[h('h2',{},[g.name,h('span',{class:'tag',text:g.category}),role==='admin'?h('span',{class:'tag warn',text:'owner'}):null,count]),h('div',{},g.items.map(function(it){return cvField(it,g.name)})),
+      h('div',{class:'btns',style:'margin-top:12px;justify-content:flex-end;align-items:center'},admin?[h('label',{class:'tog'},[save,'save for']),scope,reset,apply]:[reset,h('span',{class:'help',style:'margin:0',text:'Read-only: only '+(role==='admin'?'the owner':'operators and the owner')+' can change these.'})])])})).concat([cvDiscCard(r)]));cvFilter()}
+/* ConVars found in csgo/cfg (kus mode cfgs, cfg/settings toggles, server.cfg) that are not in the editable allowlist. */
+function cvDiscCard(r){var flt=h('input',{placeholder:'Filter ConVars, modes or values',style:'max-width:280px',value:S.cvDiscF||'',oninput:function(){cvDiscRows(this.value)}});
+  return h('div',{class:'card s12','data-cat':'discovered'},[h('h2',{},['Found in cfg files',h('span',{class:'tag',text:(r.discovered||[]).length}),h('span',{class:'spacer'}),flt]),
+    h('div',{class:'help',text:'Read-only. Collected from '+r.cfg_dir+': server.cfg, each mode cfg ('+(r.modes||[]).length+' modes) and the cfg/settings toggles, following exec chains. Values are what the cfg sets; "Read" asks the server for the live value. Change them in the mode cfg (Config tab) or with the console.'}),
+    h('div',{class:'scroll'},[h('table',{},[h('thead',{},[h('tr',{},['ConVar','Category','server.cfg','Set by modes','Toggles','Live'].map(function(t){return h('th',{text:t})}))]),h('tbody',{id:'cvDisc'})])])])}
+function cvDiscRows(f){S.cvDiscF=f||'';f=S.cvDiscF.toLowerCase();var cat=S.cvCat||'All',rows=S.cvDisc.filter(function(d){return(cat==='All'||d.category===cat)&&(!f||JSON.stringify(d).toLowerCase().indexOf(f)>=0)}).slice(0,400);
+  fill('cvDisc',rows.length?rows.map(function(d){var live=h('span',{class:'m'}),ms=Object.keys(d.modes||{}).sort(),tg=Object.keys(d.toggles||{});
+    return h('tr',{},[h('td',{class:'m',text:d.cvar}),h('td',{},[h('span',{class:'tag',text:d.category})]),h('td',{class:'m',text:(d.server||{})['server.cfg']||''}),
+      h('td',{},ms.length?ms.map(function(k){return h('span',{class:'tag'+(k===S.cvMode?' warn':''),text:k+' '+d.modes[k]})}):[h('span',{class:'help',text:'-'})]),
+      h('td',{},tg.length?[h('span',{class:'tag',title:tg.map(function(t){return t+' = '+d.toggles[t]}).join('\n'),text:tg.length})]:[]),
+      h('td',{},[live,' ',h('button',{class:'ghost sm',text:'Read',onclick:function(){var b=this;busy(b,api('/api/cvar?name='+encodeURIComponent(d.cvar)).then(function(x){live.textContent=x.value==null?'(no value)':x.value}).catch(function(e){toast(e.message,true)}))}})])])})
+    :[h('tr',{},[h('td',{colspan:6,class:'empty',text:'Nothing matches'})])])}
+function cvFilter(){var c=S.cvCat||'All';document.querySelectorAll('#cvCats button').forEach(function(b){b.classList.toggle('on',b.textContent===c)});
+  document.querySelectorAll('#cvGroups>[data-cat]').forEach(function(e){var k=e.getAttribute('data-cat');e.classList.toggle('hidden',!(c==='All'||k===c||k==='discovered'))});if($('cvDisc'))cvDiscRows(S.cvDiscF)}
 function renderSaved(r){S.saved=r;$('cvAuto').checked=!!r.auto_apply;$('cvAuto').disabled=!can('admin');
   var lr=r.last_reapply;setText('cvSavedHelp','Stored in '+r.path+'. '+(r.auto_apply?'Re-applied '+r.reapply_delay+' s after a map change, mode switch or server restart (after the mode cfg has run).':'Automatic re-apply is off; use Re-apply now.')+
     (lr?' Last re-apply: '+when(lr.ts)+' ('+lr.reason+', '+lr.applied.length+'/'+lr.planned.length+' sent'+(lr.error?', error: '+lr.error:'')+').':'')+(r.reapply_pending?' A re-apply is pending.':''));
