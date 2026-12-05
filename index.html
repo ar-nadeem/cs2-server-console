@@ -174,7 +174,7 @@ footer{max-width:1500px;margin:0 auto;padding:0 18px 22px;color:var(--tx3);font-
 
 <section class="tab" data-tab="Players"><div class="card">
   <h2>Connected players <span class="tag" id="pc">0</span></h2>
-  <div class="help">Kick removes the player now. Ban runs <code>banid</code> for the chosen length and saves it with <code>writeid</code>. Owner and operators can kick and ban; only the owner can unban. A <span class="tag bad">banned</span> tag means the SteamID is in the saved ban list. CS2's <code>status</code> output has no SteamID column, so rows show the userid; ban by SteamID from <b>Admins &amp; Bans</b>.</div>
+  <div class="help">Kick removes the player now. Ban runs <code>banid</code> for the chosen length and saves it with <code>writeid</code>. Owner and operators can kick and ban; only the owner can unban. A <span class="tag bad">banned</span> tag means the SteamID is in the saved ban list. CS2's <code>status</code> output has no SteamID column, so SteamIDs are read from the server's console log (<code>STEAM USERID validated</code> lines, needs <code>-condebug</code>) and matched by name. Rows without one show <i>unknown</i> and can still be kicked by userid; ban those by SteamID from <b>Admins &amp; Bans</b>. <span id="sidNote"></span></div>
   <div class="scroll"><table><thead><tr><th>#</th><th>Name</th><th>SteamID</th><th>Ping</th><th>Loss</th><th>State</th><th>Time</th><th>Actions</th></tr></thead><tbody id="players"></tbody></table></div>
 </div></section>
 
@@ -328,7 +328,7 @@ function pill(id,label,val){var e=$(id);e.textContent='';e.appendChild(document.
 function tick(){api('/api/state').then(function(s){var n=s.humans!=null?s.humans:(s.players||[]).length;
   $('pLive').className='pill ok';setText('pLive','● live');pill('pHost','server',s.hostname);pill('pMap','map',s.map);pill('pPlayers','players',n+(s.max_players?'/'+s.max_players:''));pill('pMode','mode',s.mode?modeInfo(s.mode)[0]:null);
   setText('dHost',s.hostname||'-');setText('dIp',s.ip||'');setText('dMap',s.map||'-');setText('dMode','mode: '+(s.mode?modeInfo(s.mode)[0]:'none')+' · '+s.maps+' maps');
-  setText('dPlayers',n+(s.max_players?' / '+s.max_players:''));setText('dBots',(s.bots||0)+' bots');renderPlayers(s.players||[])})
+  setText('dPlayers',n+(s.max_players?' / '+s.max_players:''));setText('dBots',(s.bots||0)+' bots');sidNote(s.steamlog);renderPlayers(s.players||[])})
   .catch(function(e){$('pLive').className='pill bad';setText('pLive','● '+(e.message||'offline'))})}
 function dur(s){s=Math.max(0,Math.floor(s));var d=Math.floor(s/86400),hh=Math.floor(s%86400/3600),mm=Math.floor(s%3600/60);return d?d+'d '+hh+'h':hh?hh+'h '+mm+'m':mm+'m'}
 function loadVersion(){api('/api/version').then(function(v){S.ver=v;S.verAt=Date.now()/1000;renderFoot()}).catch(function(){})}
@@ -414,7 +414,8 @@ function realSid(s){return /^(STEAM_[0-5]:|\[U:1:|7656119)/.test(String(s||''))}
 function loadBanList(){return api('/api/bans').then(function(r){var b={};r.bans.forEach(function(x){if(x.type==='steamid'){var a=acct(x.id);if(a)b[a]=x}});S.banned=b;S.pkey=null;renderPlayers(S.players||[])}).catch(function(){})}
 function copyText(t){var done=function(){toast('Copied '+t)};if(navigator.clipboard&&window.isSecureContext)return navigator.clipboard.writeText(t).then(done,function(){toast('Copy failed',true)});
   var ta=h('textarea',{style:'position:fixed;opacity:0'});ta.value=t;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');done()}catch(e){toast('Copy failed',true)}ta.remove()}
-function playerRow(p){var real=realSid(p.steamid),id=real?p.steamid:'#'+p.slot,ban=real?S.banned[acct(p.steamid)]:null,acts=[];
+/* Kick by userid unless the SteamID came from status itself (legacy CS:GO rows); log-matched IDs are only used for bans. */
+function playerRow(p){var real=realSid(p.steamid),id=real&&p.steamid_source!=='log'?p.steamid:'#'+p.slot,ban=real?S.banned[acct(p.steamid)]:null,acts=[];
   var cells={ping:h('td',{text:p.ping}),loss:h('td',{text:p.loss}),state:h('td',{text:p.state}),time:h('td',{text:p.connected})};
   if(real)acts.push(h('button',{class:'ghost sm',text:'Copy SteamID',title:p.steamid,onclick:function(){copyText(p.steamid)}}));
   if(can('operator')){
@@ -427,8 +428,9 @@ function playerRow(p){var real=realSid(p.steamid),id=real?p.steamid:'#'+p.slot,b
   if(ban&&can('admin'))acts.push(h('button',{class:'ghost sm',text:'Unban',onclick:function(){var b=this;ask('Unban '+p.name+'?','Removes '+ban.id+' from the saved ban list.',{ok:'Unban'})
     .then(function(ok){if(ok)act(b,api('/api/bans',{action:'remove',id:ban.id}),null,'Unbanned '+p.name).then(loadBanList)})}}));
   var tr=h('tr',{},[h('td',{class:'m',text:p.slot}),h('td',{},[p.name,p.bot?h('span',{class:'tag',style:'margin-left:6px',text:'bot'}):null,ban?h('span',{class:'tag bad',style:'margin-left:6px',title:ban.minutes?ban.minutes+' min':'permanent',text:'banned'}):null]),
-    h('td',{class:'m',text:p.steamid||'-'}),cells.ping,cells.loss,cells.state,cells.time,h('td',{},[h('div',{class:'btns'},acts)])]);
+    h('td',{class:'m',title:p.steamid3?p.steamid3+' (from console log)':'',text:p.steamid||(p.bot?'-':'unknown')}),cells.ping,cells.loss,cells.state,cells.time,h('td',{},[h('div',{class:'btns'},acts)])]);
   return{tr:tr,cells:cells}}
+function sidNote(l){var t='';if(l&&!l.available)t=l.error?'SteamID lookup unavailable: '+l.error+'.':'No console log found (looked in '+(l.searched||[]).join(', ')+'), so SteamIDs are unknown.';setText('sidNote',t)}
 /* Rows are rebuilt only when the player set or ban state changes, so open selects aren't reset by ping updates. */
 function renderPlayers(ps){S.players=ps;setText('pc',ps.length);
   var key=JSON.stringify(ps.map(function(p){var b=realSid(p.steamid)&&S.banned[acct(p.steamid)];return[p.slot,p.steamid,p.name,!!p.bot,!!b]}));

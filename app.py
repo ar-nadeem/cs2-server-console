@@ -724,6 +724,199 @@ def parse_status(text):
     return info
 
 
+# ------------------------------------------------------------------ SteamIDs from the console log
+# CS2 `status` has no SteamID column and CounterStrikeSharp is not reliable on every CS2 build,
+# so SteamIDs come from the server's own console log (server started with -condebug):
+#   SV:  "Rev<0><[U:1:365848204]><>" STEAM USERID validated
+# The log is tailed incrementally and kept as name -> account id, then joined to status rows
+# by exact name. Anything ambiguous stays unknown: a wrong SteamID would ban the wrong player.
+STEAMID64_BASE = 76561197960265728
+CONSOLE_LOG = os.environ.get("CONSOLE_LOG", "").strip()
+CONSOLE_LOG_CANDIDATES = ("/cs2log/qconsole.log", os.path.join(CSGO_DIR, "qconsole.log"),
+                          os.path.join(CSGO_DIR, "console.log"))
+CONSOLE_LOG_BACKLOG = 4 * 1024 * 1024  # on first open, read at most this much of the tail
+STEAMLOG_GRACE = 180  # seconds an entry survives while its name is absent from status
+# "name<userid><[U:1:acct]><team>"; the name is greedy so names containing < or " still parse.
+_LOG_PLAYER = r'"(?P<name>.*)<(?P<uid>\d+)><\[U:1:(?P<acct>\d{1,10})\]><(?P<team>[^<>"]*)>"'
+STEAM_VALIDATED_RE = re.compile(_LOG_PLAYER + r"\s+STEAM USERID validated")
+STEAM_RENAME_RE = re.compile(_LOG_PLAYER + r'\s+changed name to\s+"(?P<new>.*)"\s*$')
+STEAM_DISCONNECT_RE = re.compile(_LOG_PLAYER + r"\s+disconnected\b")
+
+
+def steamid3_to_64(acct):
+    """[U:1:n] account id (int or str) -> SteamID64 string."""
+    return str(STEAMID64_BASE + int(acct))
+
+
+class SteamLog:
+    """Incremental reader of the CS2 console log that keeps name -> SteamID.
+
+    poll() reads only bytes appended since the last call, keeps a partial trailing line for
+    the next poll, and starts over (forgetting everything) when the file shrinks or is
+    replaced, which is what a server restart with -condebug does.
+    """
+
+    def __init__(self, paths, backlog=CONSOLE_LOG_BACKLOG, grace=STEAMLOG_GRACE, clock=time.time):
+        self.paths = tuple(p for p in paths if p)
+        self.backlog = backlog
+        self.grace = grace
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.path = None
+        self.ident = None
+        self.offset = 0
+        self.partial = b""
+        self.names = {}  # name -> {acct: last-seen timestamp}
+        self.error = None
+
+    def reset(self):
+        self.names = {}
+        self.partial = b""
+        self.offset = 0
+
+    # ---- parsing
+    def _remember(self, name, acct, now):
+        self.names.setdefault(name, {})[acct] = now
+
+    def _forget(self, name, acct):
+        accts = self.names.get(name)
+        if accts is not None:
+            accts.pop(acct, None)
+            if not accts:
+                self.names.pop(name, None)
+
+    def feed_line(self, line, now=None):
+        """Apply one log line. Returns True if it changed the mapping."""
+        if "<[U:1:" not in line:
+            return False
+        now = self.clock() if now is None else now
+        line = line.rstrip("\r\n")
+        m = STEAM_VALIDATED_RE.search(line)
+        if m:
+            self._remember(m.group("name"), int(m.group("acct")), now)
+            return True
+        m = STEAM_RENAME_RE.search(line)
+        if m:
+            acct = int(m.group("acct"))
+            self._forget(m.group("name"), acct)
+            self._remember(m.group("new"), acct, now)
+            return True
+        m = STEAM_DISCONNECT_RE.search(line)
+        if m:
+            self._forget(m.group("name"), int(m.group("acct")))
+            return True
+        return False
+
+    def feed_text(self, text, now=None):
+        for line in text.splitlines():
+            self.feed_line(line, now)
+
+    # ---- tailing
+    def _locate(self):
+        for p in self.paths:
+            if os.path.isfile(p):
+                return p
+        return None
+
+    def poll(self):
+        """Read whatever was appended to the log since the last poll. Never raises."""
+        with self.lock:
+            try:
+                self._poll_unlocked()
+                self.error = None
+            except OSError as exc:
+                self.error = "%s: %s" % (self.path or "console log", exc.strerror or exc.__class__.__name__)
+
+    def _poll_unlocked(self):
+        path = self._locate()
+        if path is None:
+            if self.path is not None:
+                self.reset()
+            self.path, self.ident = None, None
+            return
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            ident = (st.st_dev, st.st_ino)
+            if path != self.path or ident != self.ident or st.st_size < self.offset:
+                # new file, rotated, or truncated by a restart: old names no longer apply
+                self.reset()
+                self.path, self.ident = path, ident
+                if st.st_size > self.backlog:
+                    self.offset = st.st_size - self.backlog
+                    f.seek(self.offset)
+                    skipped = f.readline()  # drop the partial first line
+                    self.offset += len(skipped)
+            if st.st_size <= self.offset:
+                return
+            f.seek(self.offset)
+            data = f.read(st.st_size - self.offset)
+        self.offset += len(data)
+        data = self.partial + data
+        cut = data.rfind(b"\n")
+        if cut < 0:
+            self.partial = data
+            return
+        self.partial = data[cut + 1:]
+        self.feed_text(data[:cut + 1].decode("utf-8", errors="replace"))
+
+    # ---- join
+    def annotate(self, players, now=None):
+        """Fill steamid on status rows that lack one, by exact name. Returns how many were filled.
+
+        A name maps to a SteamID only if exactly one account was validated under it and exactly
+        one human row carries it. Entries whose name has been absent from status for longer
+        than the grace period are dropped, so stale names from old sessions don't linger.
+        """
+        now = self.clock() if now is None else now
+        with self.lock:
+            humans = [p for p in players if not p.get("bot")]
+            counts = {}
+            for p in humans:
+                counts[p.get("name")] = counts.get(p.get("name"), 0) + 1
+            for name in list(self.names):
+                if name in counts:
+                    for acct in self.names[name]:
+                        self.names[name][acct] = now
+                else:
+                    accts = self.names[name]
+                    for acct in [a for a, ts in accts.items() if now - ts > self.grace]:
+                        del accts[acct]
+                    if not accts:
+                        del self.names[name]
+            filled = 0
+            for p in humans:
+                if p.get("steamid"):
+                    continue
+                accts = self.names.get(p.get("name"))
+                if counts.get(p.get("name")) == 1 and accts and len(accts) == 1:
+                    acct = next(iter(accts))
+                    p["steamid"] = steamid3_to_64(acct)
+                    p["steamid3"] = "[U:1:%d]" % acct
+                    p["steamid_source"] = "log"
+                    filled += 1
+            return filled
+
+    def status(self):
+        with self.lock:
+            return {"log": self.path, "available": self.path is not None and self.error is None,
+                    "error": self.error, "known": sum(len(a) for a in self.names.values()),
+                    "searched": list(self.paths)}
+
+
+STEAMLOG = SteamLog((CONSOLE_LOG,) if CONSOLE_LOG else CONSOLE_LOG_CANDIDATES)
+
+
+def attach_steamids(info):
+    """Join log-derived SteamIDs onto parsed status rows; degrade to 'unknown' on any failure."""
+    try:
+        STEAMLOG.poll()
+        STEAMLOG.annotate(info.get("players") or [])
+    except Exception as exc:  # noqa: BLE001 - a log problem must never break /api/state
+        STEAMLOG.error = "steamid lookup failed: %s" % exc.__class__.__name__
+    info["steamlog"] = STEAMLOG.status()
+    return info
+
+
 def parse_plugins(text):
     """Parse `css_plugins list` output (CounterStrikeSharp 1.0.x).
 
@@ -980,6 +1173,7 @@ def server_state():
             note_map(None)
             raise
         note_map(info.get("map"))
+        attach_steamids(info)
         info["mode"] = current_mode()
         info["maps"] = len(cached("maps", 45, list_maps))
         info["modes"] = len(list_modes())
