@@ -19,7 +19,9 @@ bots, info) each map to the real command shown on hover, take validated argument
 roles; free-form RCON stays available.
 
 **Players** - live list with ping, SteamID, copy-STEAMID, kick and ban (60 min to
-permanent) straight from the row.
+permanent) straight from the row. CS2's `status` has no SteamID column, so SteamIDs come
+from the server's console log (see *SteamIDs in the Players tab*); without it rows show
+*unknown* and only kick is offered.
 
 **Settings** - grouped live ConVar editor (warmup, round, buy and freeze timers, match
 length, overtime, team balance, bots, economy, respawn, movement, voice, plus owner-only
@@ -97,6 +99,7 @@ docker compose up -d
 | `DATA_DIR` | `/data` | Users, audit log, metrics, saved settings, backups, trash, blacklist |
 | `CSGO_DIR` | `/csgo` | The server's `csgo` directory (maps, cfg, addons) |
 | `TRUST_CF_ACCESS` | `0` | Set to `1` behind Cloudflare Access to trust its identity header |
+| `CONSOLE_LOG` | auto | CS2 console log to read SteamIDs from; unset = first of `/cs2log/qconsole.log`, `$CSGO_DIR/qconsole.log`, `$CSGO_DIR/console.log` |
 
 ### Volumes
 
@@ -104,9 +107,73 @@ docker compose up -d
 | --- | --- |
 | `/data` | accounts, audit log, metrics, config backups, plugin trash |
 | `/csgo` | map list, modes, plugins, config editor, admin and ban files (read-write) |
+| `/cs2log/qconsole.log` | optional, read-only: SteamIDs in the Players tab |
 
 Mounting `/csgo` read-only still works - the write features (config editor, plugin
 management, uploads) return an error instead of touching anything.
+
+## SteamIDs in the Players tab
+
+CS2's `status` output lists players without SteamIDs, and CounterStrikeSharp is not
+usable on every CS2 build, so the console reads them from the game server's own console log.
+When a player joins, the server prints:
+
+```
+SV:  "Rev<0><[U:1:365848204]><>" STEAM USERID validated
+```
+
+The console tails that file (only new bytes on each refresh), keeps a name -> SteamID map and
+joins it to the `status` rows by exact player name. `[U:1:n]` is converted to SteamID64
+(`76561197960265728 + n`, here `76561198326113932`); that ID is shown, copyable, and enables
+the per-row **Ban** button. Kick still uses the userid.
+
+It never guesses. A row stays *unknown* (kick only, ban from **Admins & Bans**) when:
+the log is missing or unreadable, the player renamed and no rename line was logged, two
+connected players share a name, or two different accounts were validated under that name.
+If the server also writes Source log lines (`log on`), `"..." changed name to "..."` and
+`"..." disconnected` lines are used to follow renames and drop players who left. Names that
+have been gone from `status` for 3 minutes are forgotten. If the log is truncated or replaced
+(server restart), the map starts over. On first open only the last 4 MB is read.
+
+### 1. Start the server with `-condebug`
+
+Add `-condebug` to the CS2 server's launch arguments, next to the existing ones, e.g.
+
+```
+./game/bin/linuxsteamrt64/cs2 -dedicated -condebug +map de_dust2 ...
+```
+
+With kus/cs2-modded-server, add it wherever you already pass extra launch arguments to `cs2`
+(your start command, service unit or container command). The console needs no changes to the
+kus scripts. Restart the server, join once, and check that the log exists and has the line:
+
+```bash
+find /srv/cs2/game -maxdepth 3 \( -name qconsole.log -o -name console.log \)
+grep 'STEAM USERID validated' /srv/cs2/game/csgo/qconsole.log | tail -n 3
+```
+
+### 2. Mount the log read-only into the console
+
+`docker run`: add
+
+```bash
+  -v /srv/cs2/game/csgo/qconsole.log:/cs2log/qconsole.log:ro \
+```
+
+`docker-compose.yml`: add under `volumes:`
+
+```yaml
+      - /srv/cs2/game/csgo/qconsole.log:/cs2log/qconsole.log:ro
+```
+
+Use the path `find` printed on the host side. The file must exist before the container
+starts (otherwise Docker creates a directory in its place). A single-file bind mount follows
+the file's inode: if the server deletes and recreates the log instead of truncating it,
+restart the console container, or mount the directory instead
+(`-v /srv/cs2/game/csgo:/cs2log:ro` and `CONSOLE_LOG=/cs2log/qconsole.log`). If the log
+already lies inside the directory mounted at `/csgo`, it is picked up from there with no extra
+mount. `GET /api/state` returns a `steamlog` object (`log`, `available`, `error`, `known`), and
+the Players tab says when no log was found.
 
 ## Accounts and roles
 
